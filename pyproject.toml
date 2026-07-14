@@ -1,0 +1,14 @@
+[project]
+name = "baby-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "openai>=2.45.0",
+]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.411",
+]
