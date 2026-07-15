@@ -1,12 +1,17 @@
 import json
 import os
+import random
 import shlex
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
-from openai import OpenAI
+from openai import APIConnectionError, InternalServerError, OpenAI, RateLimitError
 from openai.types.chat import (
+    ChatCompletion,
     ChatCompletionAssistantMessageParam,
     ChatCompletionFunctionToolParam,
     ChatCompletionMessage,
@@ -30,14 +35,20 @@ ALLOWED_COMMANDS = (
     "python3",
     "uv",
 )
+APPROVAL_REQUIRED = ("python3", "uv")
 COMMAND_TIMEOUT_SECONDS = 30
 
-SYSTEM_PROMPT = """\
+MAX_ITERATIONS = 30
+TOKEN_BUDGET = 200000
+MAX_API_RETRIES = 5
+RUNS_DIR = WORKDIR / ".agent-runs"
+
+SYSTEM_PROMPT = f"""\
 You are a coding agent working in {WORKDIR}.
 File paths are relative to this directory, and you cannot touch files outside it.
 Complete the user's task step by step using the available tools.
 If a tool returns an error, read it and adjust your next call instead of retrying blindly.
-When the task is done, reply with a short summary instead of calling a tool.\
+When the task is complete or cannot be completed, call finish with a short summary.\
 """
 
 SUMMARY_PROMPT = """\
@@ -120,6 +131,23 @@ TOOLS: list[ChatCompletionFunctionToolParam] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish",
+            "description": "Call this exactly once, when the task is complete or cannot be completed. This ends the run.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "What was accomplished, or why the task is impossible.",
+                    },
+                },
+                "required": ["summary"],
+            },
+        },
+    },
 ]
 
 
@@ -132,7 +160,7 @@ def resolve_path(path: str) -> Path:
     resolved = (WORKDIR / path).resolve()
     if not resolved.is_relative_to(WORKDIR):
         raise ToolError(
-            f"{path!r} is outside the working directory."
+            f"{path!r} is outside the working directory. "
             f"Use a path relative to {WORKDIR}."
         )
     return resolved
@@ -175,12 +203,22 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
         )
     if count > 1:
         raise ToolError(
-            f"old_text occurs {count} times in {path!r}."
+            f"old_text occurs {count} times in {path!r}. "
             f"Include more surrounding lines to make it unique."
         )
 
     target.write_text(content.replace(old_text, new_text))
     return f"Replaced {len(old_text)} characters with {len(new_text)} in {path}."
+
+
+def approve(description: str) -> bool:
+    """Ask the human to approve an action; fail closed if no terminal answers."""
+    try:
+        reply = input(f"[approval required] {description}\nAllow? [y/N]")
+    except EOFError:
+        return False
+
+    return reply.strip().lower() == "y"
 
 
 def run_shell(command: str) -> str:
@@ -196,6 +234,11 @@ def run_shell(command: str) -> str:
         raise ToolError(
             f"{args[0]!r} is not an allowed command. "
             f"Allowed: {', '.join(ALLOWED_COMMANDS)}"
+        )
+
+    if args[0] in APPROVAL_REQUIRED and not approve(f"run_shell: {command}"):
+        raise ToolError(
+            "The user declined this command. Ask for guidance or try a different approach."
         )
 
     try:
@@ -227,9 +270,19 @@ TOOL_FUNCTIONS = {
 
 def execute_tool(name: str, arguments: str) -> str:
     """Run the named tool, converting expected failures into model-readable errors."""
-    args = json.loads(arguments)
     try:
-        return TOOL_FUNCTIONS[name](**args)
+        args = json.loads(arguments)
+    except json.JSONDecodeError as e:
+        return f"Error: tool arguments were not valid JSON: {e}"
+
+    fn = TOOL_FUNCTIONS.get(name)
+    if fn is None:
+        return f"Error: unknown tool {name!r}. Available: {', '.join(TOOL_FUNCTIONS)}."
+
+    try:
+        return fn(**args)
+    except TypeError as e:
+        return f"Error: bad arguments for {name}: {e}"
     except ToolError as e:
         return f"Error: {e}"
     except (OSError, UnicodeDecodeError) as e:
@@ -271,6 +324,24 @@ def to_assistant_param(
     return param
 
 
+def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
+    """Call the chat API, retrying transient failures with exponential backoff."""
+    last_error: Exception | None = None
+    for attempt in range(MAX_API_RETRIES):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except (APIConnectionError, RateLimitError, InternalServerError) as e:
+            last_error = e
+            delay = min(2**attempt + random.random(), 30)
+            print(
+                f"[api error: {type(e).__name__}; retry {attempt + 1}/{MAX_API_RETRIES} in {delay:.1f}s]"
+            )
+            time.sleep(delay)
+    raise RuntimeError(
+        f"API still failing after {MAX_API_RETRIES} retries"
+    ) from last_error
+
+
 def compact(
     client: OpenAI, messages: list[ChatCompletionMessageParam]
 ) -> list[ChatCompletionMessageParam]:
@@ -286,7 +357,8 @@ def compact(
     if not dropped:
         return messages
 
-    resp = client.chat.completions.create(
+    resp = create_completion(
+        client,
         model=MODEL,
         messages=[
             {"role": "system", "content": SUMMARY_PROMPT},
@@ -304,23 +376,63 @@ def compact(
     ]
 
 
-def run_agent(task: str) -> str:
-    client = OpenAI()
-    messages: list[ChatCompletionMessageParam] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": task},
-    ]
+def save_run(run_id: str, messages: list[ChatCompletionMessageParam]) -> None:
+    """Snapshot the transcript so a crashed or interrupted run can be resumed."""
+    RUNS_DIR.mkdir(exist_ok=True)
+    (RUNS_DIR / f"{run_id}.json").write_text(json.dumps(messages, indent=2))
 
-    while True:
-        resp = client.chat.completions.create(
+
+def load_run(run_id: str) -> list[ChatCompletionMessageParam]:
+    """Load the saved transcript of an earlier run."""
+    path = RUNS_DIR / f"{run_id}.json"
+    if not path.is_file():
+        sys.exit(f"No saved run {run_id!r} in {RUNS_DIR}")
+
+    return json.loads(path.read_text())
+
+
+def wrap_up(
+    client: OpenAI, messages: list[ChatCompletionMessageParam], reason: str
+) -> str:
+    """Force a final answer with tools disabled after hitting a run limit."""
+    print(f"[stopping: {reason}]")
+    messages.append(
+        {
+            "role": "user",
+            "content": f"Stop: {reason}. Summarize what you did and what remains.",
+        }
+    )
+
+    resp = create_completion(
+        client, model=MODEL, messages=messages, tools=TOOLS, tool_choice=None
+    )
+    return resp.choices[0].message.content or ""
+
+
+def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
+    """Drive the agent loop until finish, a plain answer, or a run limit."""
+    client = OpenAI(max_retries=0)
+    tokens_used = 0
+
+    for _ in range(MAX_ITERATIONS):
+        if tokens_used > TOKEN_BUDGET:
+            return wrap_up(client, messages, f"token budget {TOKEN_BUDGET} exhausted")
+
+        resp = create_completion(
+            client,
             model=MODEL,
             messages=messages,
             tools=TOOLS,
         )
+
+        if resp.usage:
+            tokens_used += resp.usage.total_tokens
+
         message = resp.choices[0].message
         messages.append(to_assistant_param(message))
 
         if not message.tool_calls:
+            save_run(run_id, messages)
             return message.content or ""
 
         for tool_call in message.tool_calls:
@@ -329,6 +441,21 @@ def run_agent(task: str) -> str:
 
             fn = tool_call.function
             print(f"-> {fn.name}({fn.arguments[:200]})")
+
+            if fn.name == "finish":
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": "Run finished.",
+                    }
+                )
+                save_run(run_id, messages)
+                try:
+                    return json.loads(fn.arguments).get("summary", "")
+                except json.JSONDecodeError:
+                    return fn.arguments
+
             result = truncate(
                 execute_tool(fn.name, fn.arguments), MAX_TOOL_RESULT_CHARS
             )
@@ -342,19 +469,41 @@ def run_agent(task: str) -> str:
                 }
             )
 
+        save_run(run_id, messages)
+
         if resp.usage and resp.usage.prompt_tokens > COMPACT_AT_PROMPT_TOKENS:
             print(
                 f"[compacting: transcript hit {resp.usage.prompt_tokens} prompt tokens]"
             )
             messages = compact(client, messages)
 
+    return wrap_up(client, messages, f"iteration limit ({MAX_ITERATIONS}) reached")
+
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        sys.exit('usage: uv run agent.py "<task>"')
+    """Entry point: start a new run from a task, or resume a saved one."""
+    messages: list[ChatCompletionMessageParam]
+
+    if len(sys.argv) == 3 and sys.argv[1] == "--resume":
+        run_id = sys.argv[2]
+        messages = load_run(run_id)
+    elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
+        run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": sys.argv[1]},
+        ]
+    else:
+        sys.exit('usage: uv run agent.py "<task>" | uv run agent.py --resume <run_id>')
+
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
-    print(f"\n{run_agent(sys.argv[1])}")
+
+    print(f"[run {run_id}]")
+    try:
+        print(f"\n{run_agent(messages, run_id)}")
+    except KeyboardInterrupt:
+        print(f"\n[interrupted; resume with: uv run agent.py --resume {run_id}]")
 
 
 if __name__ == "__main__":
