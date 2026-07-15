@@ -155,6 +155,33 @@ class ToolError(Exception):
     """Tool failure whose message goes back to the model for self-correction."""
 
 
+class Tracer:
+    """Append-only JSONL event log for one run."""
+
+    def __init__(self, run_id: str) -> None:
+        RUNS_DIR.mkdir(exist_ok=True)
+        self.path = RUNS_DIR / f"{run_id}.trace.jsonl"
+
+    def emit(self, event: str, **fields: object) -> None:
+        """Append one timestamped event as a single JSONL line."""
+        record = {
+            "ts": datetime.now().isoformat(timespec="milliseconds"),
+            "event": event,
+            **fields,
+        }
+        with self.path.open("a") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+tracer: Tracer | None = None  # set by main; module-level so any layer can trace
+
+
+def trace(event: str, **fields: object) -> None:
+    """Emit a trace event if tracing is active."""
+    if tracer is not None:
+        tracer.emit(event, **fields)
+
+
 def resolve_path(path: str) -> Path:
     """Resolve a path inside WORKDIR, rejecting anything that escapes it."""
     resolved = (WORKDIR / path).resolve()
@@ -216,9 +243,11 @@ def approve(description: str) -> bool:
     try:
         reply = input(f"[approval required] {description}\nAllow? [y/N]")
     except EOFError:
-        return False
+        reply = ""
 
-    return reply.strip().lower() == "y"
+    granted = reply.strip().lower() == "y"
+    trace("approval", description=description, granted=granted)
+    return granted
 
 
 def run_shell(command: str) -> str:
@@ -264,6 +293,7 @@ def run_shell(command: str) -> str:
 TOOL_FUNCTIONS = {
     "read_file": read_file,
     "write_file": write_file,
+    "edit_file": edit_file,
     "run_shell": run_shell,
 }
 
@@ -328,15 +358,35 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
     """Call the chat API, retrying transient failures with exponential backoff."""
     last_error: Exception | None = None
     for attempt in range(MAX_API_RETRIES):
+        start = time.monotonic()
         try:
-            return client.chat.completions.create(**kwargs)
+            resp = client.chat.completions.create(**kwargs)
         except (APIConnectionError, RateLimitError, InternalServerError) as e:
             last_error = e
             delay = min(2**attempt + random.random(), 30)
             print(
                 f"[api error: {type(e).__name__}; retry {attempt + 1}/{MAX_API_RETRIES} in {delay:.1f}s]"
             )
+            trace(
+                "llm_retry",
+                error=type(e).__name__,
+                attempt=attempt + 1,
+                delay_s=round(delay, 1),
+            )
             time.sleep(delay)
+            continue
+
+        usage = resp.usage
+        trace(
+            "llm_call",
+            latency_ms=int((time.monotonic() - start) * 1000),
+            input_messages=len(kwargs.get("messages", [])),
+            prompt_tokens=usage.prompt_tokens if usage else None,
+            completion_tokens=usage.completion_tokens if usage else None,
+            finish_reason=resp.choices[0].finish_reason,
+        )
+        return resp
+
     raise RuntimeError(
         f"API still failing after {MAX_API_RETRIES} retries"
     ) from last_error
@@ -366,7 +416,7 @@ def compact(
         ],
     )
     summary = resp.choices[0].message.content or ""
-    return [
+    compacted: list[ChatCompletionMessageParam] = [
         *messages[:2],
         {
             "role": "user",
@@ -374,6 +424,12 @@ def compact(
         },
         *messages[tail_start:],
     ]
+    trace(
+        "compaction",
+        messages_before=len(messages),
+        messages_after=len(compacted),
+    )
+    return compacted
 
 
 def save_run(run_id: str, messages: list[ChatCompletionMessageParam]) -> None:
@@ -404,7 +460,7 @@ def wrap_up(
     )
 
     resp = create_completion(
-        client, model=MODEL, messages=messages, tools=TOOLS, tool_choice=None
+        client, model=MODEL, messages=messages, tools=TOOLS, tool_choice="none"
     )
     return resp.choices[0].message.content or ""
 
@@ -414,9 +470,16 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
     client = OpenAI(max_retries=0)
     tokens_used = 0
 
-    for _ in range(MAX_ITERATIONS):
+    for iteration in range(MAX_ITERATIONS):
         if tokens_used > TOKEN_BUDGET:
-            return wrap_up(client, messages, f"token budget {TOKEN_BUDGET} exhausted")
+            answer = wrap_up(client, messages, f"token budget {TOKEN_BUDGET} exhausted")
+            trace(
+                "run_end",
+                outcome="token_budget",
+                iterations=iteration,
+                tokens_used=tokens_used,
+            )
+            return answer
 
         resp = create_completion(
             client,
@@ -433,6 +496,12 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
 
         if not message.tool_calls:
             save_run(run_id, messages)
+            trace(
+                "run_end",
+                outcome="free_text",
+                iterations=iteration + 1,
+                tokens_used=tokens_used,
+            )
             return message.content or ""
 
         for tool_call in message.tool_calls:
@@ -452,12 +521,35 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
                 )
                 save_run(run_id, messages)
                 try:
-                    return json.loads(fn.arguments).get("summary", "")
+                    summary = json.loads(fn.arguments).get("summary", "")
+                    trace(
+                        "run_end",
+                        outcome="finished",
+                        iterations=iteration + 1,
+                        tokens_used=tokens_used,
+                    )
+                    return summary
                 except json.JSONDecodeError:
+                    trace(
+                        "run_end",
+                        outcome="finished",
+                        iterations=iteration + 1,
+                        tokens_used=tokens_used,
+                    )
                     return fn.arguments
 
+            start = time.monotonic()
             result = truncate(
                 execute_tool(fn.name, fn.arguments), MAX_TOOL_RESULT_CHARS
+            )
+            trace(
+                "tool_call",
+                name=fn.name,
+                arguments=fn.arguments[:1000],
+                latency_ms=int((time.monotonic() - start) * 1000),
+                result_chars=len(result),
+                error=result.startswith("Error:"),
+                result=result[:1000],
             )
             print(f"    {result[:200].rstrip()}\n" if result else "")
 
@@ -477,7 +569,14 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
             )
             messages = compact(client, messages)
 
-    return wrap_up(client, messages, f"iteration limit ({MAX_ITERATIONS}) reached")
+    answer = wrap_up(client, messages, f"iteration limit ({MAX_ITERATIONS}) reached")
+    trace(
+        "run_end",
+        outcome="iteration_limit",
+        iterations=MAX_ITERATIONS,
+        tokens_used=tokens_used,
+    )
+    return answer
 
 
 def main() -> None:
@@ -499,11 +598,24 @@ def main() -> None:
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
 
-    print(f"[run {run_id}]")
+    global tracer
+    tracer = Tracer(run_id)
+    trace(
+        "run_start",
+        task=str(messages[1].get("content", ""))[:500],
+        model=MODEL,
+        resumed=sys.argv[1] == "--resume",
+    )
+
+    print(f"[run {run_id}]; trace: {tracer.path.relative_to(WORKDIR)}")
     try:
         print(f"\n{run_agent(messages, run_id)}")
     except KeyboardInterrupt:
+        trace("run_end", outcome="interrupted")
         print(f"\n[interrupted; resume with: uv run agent.py --resume {run_id}]")
+    except Exception as e:
+        trace("run_end", outcome="crashed", error=repr(e))
+        raise e
 
 
 if __name__ == "__main__":
