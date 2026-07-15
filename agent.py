@@ -36,6 +36,7 @@ ALLOWED_COMMANDS = (
     "uv",
 )
 APPROVAL_REQUIRED = ("python3", "uv")
+SHELL_OPERATORS = {";", "|", "&", "&&", "||", ">", ">>", "<", "<<", "2>&1"}
 COMMAND_TIMEOUT_SECONDS = 30
 
 MAX_ITERATIONS = 30
@@ -121,7 +122,7 @@ TOOLS: list[ChatCompletionFunctionToolParam] = [
         "type": "function",
         "function": {
             "name": "run_shell",
-            "description": f"Run a single command in the working directory. Shell features are not available: no pipes, redirection, globbing, or &&. Allowed commands: {', '.join(ALLOWED_COMMANDS)}. Times out after {COMMAND_TIMEOUT_SECONDS} seconds.",
+            "description": f"Run a single command in the working directory. Shell features are not available: no pipes, redirection, globbing, ;, or &&. To save a command's output to a file, read it from this result and use write_file, or have the script write the file itself. Allowed commands: {', '.join(ALLOWED_COMMANDS)}. Times out after {COMMAND_TIMEOUT_SECONDS} seconds.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -240,6 +241,10 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
 
 def approve(description: str) -> bool:
     """Ask the human to approve an action; fail closed if no terminal answers."""
+    if os.environ.get("AGENT_AUTO_APPROVE") == "1":
+        trace("approval", description=description, granted=True, auto=True)
+        return True
+
     try:
         reply = input(f"[approval required] {description}\nAllow? [y/N]")
     except EOFError:
@@ -259,6 +264,15 @@ def run_shell(command: str) -> str:
 
     if not args:
         raise ToolError("Empty command.")
+
+    operators = [
+        a for a in args if a in SHELL_OPERATORS or a.endswith(";") or a.startswith(">")
+    ]
+    if operators:
+        raise ToolError(
+            f"Shell operators are not supported (found: {' '.join(operators)}). Run a single plain command. To save a command's output to a file, read the output from this result and use write_file, or have the script write the file itself."
+        )
+
     if args[0] not in ALLOWED_COMMANDS:
         raise ToolError(
             f"{args[0]!r} is not an allowed command. "
@@ -469,6 +483,8 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
     client = OpenAI(max_retries=0)
     tokens_used = 0
+    nudged = False
+    force_tools = False
 
     for iteration in range(MAX_ITERATIONS):
         if tokens_used > TOKEN_BUDGET:
@@ -486,7 +502,9 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
             model=MODEL,
             messages=messages,
             tools=TOOLS,
+            tool_choice="required" if force_tools else "auto",
         )
+        force_tools = False
 
         if resp.usage:
             tokens_used += resp.usage.total_tokens
@@ -495,6 +513,19 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
         messages.append(to_assistant_param(message))
 
         if not message.tool_calls:
+            if not nudged:
+                nudged = True
+                force_tools = True  # the reply after the nudge must be a tool call
+                trace("nudge", reason="free_text_reply")
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "If the task is complete, call finish with a summary. Otherwise continue with the next step.",
+                    }
+                )
+                save_run(run_id, messages)
+                continue
+
             save_run(run_id, messages)
             trace(
                 "run_end",
