@@ -1,9 +1,11 @@
+import concurrent.futures
 import json
 import os
 import random
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +21,17 @@ from openai.types.chat import (
 )
 
 MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-nano")
+SUMMARY_MODEL = os.environ.get("OPENAI_SUMMARY_MODEL", MODEL)
+
+# USD per 1M tokens: (input, cached_input, output). Cached input is much cheaper,
+# which is the whole reason to keep the transcript prefix byte-stable.
+# Prices as of 16/07/2026
+PRICING = {
+    "gpt-5-nano": (0.05, 0.005, 0.40),
+    "gpt-5-mini": (0.25, 0.025, 2.00),
+    "gpt-5": (1.25, 0.125, 10.00),
+}
+
 MAX_TOOL_RESULT_CHARS = 8000
 COMPACT_AT_PROMPT_TOKENS = 20000
 KEEP_RECENT_MESSAGES = 8
@@ -38,6 +51,7 @@ ALLOWED_COMMANDS = (
 APPROVAL_REQUIRED = ("python3", "uv")
 SHELL_OPERATORS = {";", "|", "&", "&&", "||", ">", ">>", "<", "<<", "2>&1"}
 COMMAND_TIMEOUT_SECONDS = 30
+MAX_PARALLEL_TOOLS = 8
 
 MAX_ITERATIONS = 30
 TOKEN_BUDGET = 200000
@@ -166,6 +180,8 @@ class Tracer:
     def __init__(self, run_id: str) -> None:
         RUNS_DIR.mkdir(exist_ok=True)
         self.path = RUNS_DIR / f"{run_id}.trace.jsonl"
+        self.total_cost_usd = 0.0
+        self._lock = threading.Lock()  # tool calls may emit from parallel threads
 
     def emit(self, event: str, **fields: object) -> None:
         """Append one timestamped event as a single JSONL line."""
@@ -174,7 +190,7 @@ class Tracer:
             "event": event,
             **fields,
         }
-        with self.path.open("a") as f:
+        with self._lock, self.path.open("a") as f:
             f.write(json.dumps(record) + "\n")
 
 
@@ -185,6 +201,11 @@ def trace(event: str, **fields: object) -> None:
     """Emit a trace event if tracing is active."""
     if tracer is not None:
         tracer.emit(event, **fields)
+
+
+def run_cost() -> float | None:
+    """Total USD spent so far this run, or None is tracing is off."""
+    return round(tracer.total_cost_usd, 6) if tracer is not None else None
 
 
 def resolve_path(path: str) -> Path:
@@ -337,6 +358,43 @@ def execute_tool(name: str, arguments: str) -> str:
         return f"Error: {e!r}"
 
 
+def run_tool_call(call: Any) -> tuple[str, str]:
+    """Execute one function tool call and return (tool_call_id, framed_result)."""
+    fn = call.function
+    print(f"-> {fn.name} ({fn.arguments[:200]})")
+
+    start = time.monotonic()
+    result = truncate(execute_tool(fn.name, fn.arguments), MAX_TOOL_RESULT_CHARS)
+    is_error = result.startswith("Error:")
+    if fn.name in UNTRUSTED_TOOLS and not is_error:
+        result = wrap_untrusted(fn.name, result)
+
+    trace(
+        "tool_call",
+        name=fn.name,
+        arguments=fn.arguments[:1000],
+        latency_ms=int((time.monotonic() - start) * 1000),
+        result_chars=len(result),
+        error=is_error,
+        result=result[:1000],
+    )
+
+    print(f"    {result[:200].rstrip()}\n" if result else "")
+    return call.id, result
+
+
+def execute_tool_calls(calls: list[Any]) -> list[tuple[str, str]]:
+    """Run a turn's tool calls, in parallel when the model requested several"""
+    if not calls:
+        return []
+    if len(calls) == 1:
+        return [run_tool_call(calls[0])]
+
+    workers = min(len(calls), MAX_PARALLEL_TOOLS)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(run_tool_call, calls))  # map preserves input order
+
+
 UNTRUSTED_TOOLS = {"read_file", "run_shell"}
 _UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>"
 
@@ -397,6 +455,29 @@ def to_assistant_param(
     return param
 
 
+def cached_tokens_of(usage: Any) -> int:
+    """Return the prompt tokens served from cache, 0 if known."""
+    details = getattr(usage, "prompt_tokens_details", None)
+    return getattr(details, "cached_tokens", 0) or 0
+
+
+def cost_of(usage: Any, model: str) -> float:
+    """Estimate USD cost of one call, pricing cached input at its lower rate."""
+    rates = PRICING.get(model)
+    if rates is None or usage is None:
+        return 0.0
+
+    input_rate, cached_rate, output_rate = rates
+    cached = cached_tokens_of(usage)
+    uncached = usage.prompt_tokens - cached
+
+    return (
+        uncached * input_rate
+        + cached * cached_rate
+        + usage.completion_tokens * output_rate
+    ) / 1000000
+
+
 def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
     """Call the chat API, retrying transient failures with exponential backoff."""
     last_error: Exception | None = None
@@ -420,12 +501,18 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
             continue
 
         usage = resp.usage
+        cost = cost_of(usage, kwargs.get("model", ""))
+        if tracer is not None:
+            tracer.total_cost_usd += cost
         trace(
             "llm_call",
+            model=kwargs.get("model"),
             latency_ms=int((time.monotonic() - start) * 1000),
             input_messages=len(kwargs.get("messages", [])),
             prompt_tokens=usage.prompt_tokens if usage else None,
+            cached_tokens=cached_tokens_of(usage) if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,
+            cost_usd=round(cost, 6),
             finish_reason=resp.choices[0].finish_reason,
         )
         return resp
@@ -452,7 +539,7 @@ def compact(
 
     resp = create_completion(
         client,
-        model=MODEL,
+        model=SUMMARY_MODEL,
         messages=[
             {"role": "system", "content": SUMMARY_PROMPT},
             {"role": "user", "content": json.dumps(dropped)},
@@ -522,6 +609,7 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
                 outcome="token_budget",
                 iterations=iteration,
                 tokens_used=tokens_used,
+                cost_usd=run_cost(),
             )
             return answer
 
@@ -548,6 +636,7 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
                     outcome="free_text",
                     iterations=iteration + 1,
                     tokens_used=tokens_used,
+                    cost_usd=run_cost(),
                 )
                 return message.content or ""
 
@@ -562,67 +651,44 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
             save_run(run_id, messages)
             continue
 
-        for tool_call in message.tool_calls:
-            if tool_call.type != "function":
-                continue  # "custom" tool calls; we define none
+        function_calls = [tc for tc in message.tool_calls if tc.type == "function"]
+        finish_call = next(
+            (c for c in function_calls if c.function.name == "finish"),
+            None,
+        )
+        others = [c for c in function_calls if c.function.name != "finish"]
 
-            fn = tool_call.function
-            print(f"-> {fn.name}({fn.arguments[:200]})")
-
-            if fn.name == "finish":
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": "Run finished.",
-                    }
-                )
-                save_run(run_id, messages)
-                try:
-                    summary = json.loads(fn.arguments).get("summary", "")
-                    trace(
-                        "run_end",
-                        outcome="finished",
-                        iterations=iteration + 1,
-                        tokens_used=tokens_used,
-                    )
-                    return summary
-                except json.JSONDecodeError:
-                    trace(
-                        "run_end",
-                        outcome="finished",
-                        iterations=iteration + 1,
-                        tokens_used=tokens_used,
-                    )
-                    return fn.arguments
-
-            start = time.monotonic()
-            result = truncate(
-                execute_tool(fn.name, fn.arguments), MAX_TOOL_RESULT_CHARS
+        # Answer any non-finish calls first (in parallel) so the transcript stays
+        # protocol-valid even when the model batched finish alongside other work.
+        for call_id, result in execute_tool_calls(others):
+            messages.append(
+                {"role": "tool", "tool_call_id": call_id, "content": result}
             )
 
-            is_error = result.startswith("Error:")
-            if fn.name in UNTRUSTED_TOOLS and not is_error:
-                result = wrap_untrusted(fn.name, result)
-
-            trace(
-                "tool_call",
-                name=fn.name,
-                arguments=fn.arguments[:1000],
-                latency_ms=int((time.monotonic() - start) * 1000),
-                result_chars=len(result),
-                error=result.startswith("Error:"),
-                result=result[:1000],
-            )
-            print(f"    {result[:200].rstrip()}\n" if result else "")
-
+        if finish_call is not None:
+            print(f"-> finish({finish_call.function.arguments[:200]})")
             messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": result,
+                    "tool_call_id": finish_call.id,
+                    "content": "Run finished.",
                 }
             )
+            save_run(run_id, messages)
+            try:
+                summary = json.loads(finish_call.function.arguments).get("summary", "")
+            except json.JSONDecodeError:
+                summary = finish_call.function.arguments
+
+            trace(
+                "run_end",
+                outcome="finished",
+                iterations=iteration + 1,
+                tokens_used=tokens_used,
+                cost_usd=run_cost(),
+            )
+
+            return summary
 
         save_run(run_id, messages)
 
@@ -638,6 +704,7 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
         outcome="iteration_limit",
         iterations=MAX_ITERATIONS,
         tokens_used=tokens_used,
+        cost_usd=run_cost(),
     )
     return answer
 
@@ -674,11 +741,22 @@ def main() -> None:
     try:
         print(f"\n{run_agent(messages, run_id)}")
     except KeyboardInterrupt:
-        trace("run_end", outcome="interrupted")
+        trace(
+            "run_end",
+            outcome="interrupted",
+            cost_usd=run_cost(),
+        )
         print(f"\n[interrupted; resume with: uv run agent.py --resume {run_id}]")
     except Exception as e:
-        trace("run_end", outcome="crashed", error=repr(e))
+        trace(
+            "run_end",
+            outcome="crashed",
+            error=repr(e),
+            cost_usd=run_cost(),
+        )
         raise e
+    finally:
+        print(f"[cost: ${tracer.total_cost_usd:.4f}]")
 
 
 if __name__ == "__main__":

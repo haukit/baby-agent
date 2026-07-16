@@ -58,11 +58,13 @@ def render(events: list[dict], full: bool) -> None:
                 prompt_tokens.append(e["prompt_tokens"])
             if e.get("latency_ms") is not None:
                 latencies.append(e["latency_ms"])
+            cached = e.get("cached_tokens")
+            cache_note = f" cached={cached}" if cached else ""
             print(
                 f"{ts}  llm    {e.get('latency_ms')}ms  "
-                f"in={e.get('input_messages')}msgs "
-                f"tok={e.get('prompt_tokens')}->{e.get('completion_tokens')} "
-                f"finish={e.get('finish_reason')}"
+                f"{e.get('model')} "
+                f"tok={e.get('prompt_tokens')}{cache_note}->{e.get('completion_tokens')} "
+                f"${e.get('cost_usd')} finish={e.get('finish_reason')}"
             )
         elif kind == "llm_retry":
             print(
@@ -88,9 +90,11 @@ def render(events: list[dict], full: bool) -> None:
                 f"{ts}  COMPACT  {e.get('messages_before')} -> {e.get('messages_after')} msgs"
             )
         elif kind == "run_end":
+            cost = e.get("cost_usd")
+            cost_note = f" cost=${cost}" if cost is not None else ""
             print(
                 f"{ts}  END    outcome={e.get('outcome')} "
-                f"iters={e.get('iterations')} tokens={e.get('tokens_used')}"
+                f"iters={e.get('iterations')} tokens={e.get('tokens_used')}{cost_note}"
             )
         else:
             print(f"{ts}  {kind}  {clip(json.dumps(e), full)}")
@@ -98,9 +102,10 @@ def render(events: list[dict], full: bool) -> None:
     print("-" * 60)
     slowest = f"{max(latencies)}ms" if latencies else "n/a"
     peak = f"{max(prompt_tokens)}" if prompt_tokens else "n/a"
+    total_cost = sum(e.get("cost_usd") or 0 for e in events if e["event"] == "llm_call")
     print(
         f"{llm_calls} llm calls | {tool_calls} tool calls ({errors} errors) | "
-        f"slowest llm {slowest} | peak prompt tokens {peak}"
+        f"slowest llm {slowest} | peak prompt tokens {peak} | cost ${total_cost:.4f}"
     )
 
 
