@@ -696,6 +696,18 @@ def build_messages(task: str) -> list[ChatCompletionMessageParam]:
     ]
 
 
+def redirect(
+    messages: list[ChatCompletionMessageParam], instruction: str
+) -> list[ChatCompletionMessageParam]:
+    """Append a new user instruction to a resumed transcript (interrupt + redirect)."""
+    # Safe to append: save_run only persists at protocol-valid boundaries, so the
+    # loaded transcript never ends on an unanswered tool call.
+    messages.append(
+        {"role": "user", "content": f"[New instruction from the user] {instruction}"}
+    )
+    return messages
+
+
 def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
     client = OpenAI(max_retries=0)
@@ -813,15 +825,21 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
 def main() -> None:
     """Entry point: start a new run from a task, or resume a saved one."""
     messages: list[ChatCompletionMessageParam]
+    redirect_instruction: str | None = None
 
-    if len(sys.argv) == 3 and sys.argv[1] == "--resume":
+    if sys.argv[1:2] == ["--resume"] and len(sys.argv) in (3, 4):
         run_id = sys.argv[2]
         messages = load_run(run_id)
+        if len(sys.argv) == 4:
+            redirect_instruction = sys.argv[3]
+            messages = redirect(messages, redirect_instruction)
     elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         messages = build_messages(sys.argv[1])
     else:
-        sys.exit('usage: uv run agent.py "<task>" | uv run agent.py --resume <run_id>')
+        sys.exit(
+            'usage: uv run agent.py "<task>" | uv run agent.py --resume <run_id> ["new instruction"]'
+        )
 
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
@@ -833,6 +851,7 @@ def main() -> None:
         task=str(messages[1].get("content", ""))[:500],
         model=MODEL,
         resumed=sys.argv[1] == "--resume",
+        redirect=redirect_instruction,
     )
 
     print(f"[run {run_id}]; trace: {tracer.path.relative_to(WORKDIR)}")
@@ -844,7 +863,9 @@ def main() -> None:
             outcome="interrupted",
             cost_usd=run_cost(),
         )
-        print(f"\n[interrupted; resume with: uv run agent.py --resume {run_id}]")
+        print(
+            f'\n[interrupted; resume with: uv run agent.py --resume {run_id} ["optional new instruction"]]'
+        )
     except Exception as e:
         trace(
             "run_end",

@@ -49,9 +49,11 @@ def render(events: list[dict], full: bool) -> None:
         ts = e.get("ts", "")[-12:]  # keep HH:MM:SS.mmm
 
         if kind == "run_start":
-            print(
-                f"{ts}  START  model={e.get('model')} task={clip(e.get('task', ''), full)}"
-            )
+            label = "RESUME" if e.get("resumed") else "START"
+            line = f"{ts}  {label}  model={e.get('model')} task={clip(e.get('task', ''), full)}"
+            if e.get("redirect"):
+                line += f" redirect={clip(e['redirect'], full)}"
+            print(line)
         elif kind == "llm_call":
             llm_calls += 1
             if e.get("prompt_tokens") is not None:
