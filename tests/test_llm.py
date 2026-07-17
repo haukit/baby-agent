@@ -8,7 +8,7 @@ import pytest
 from helpers import make_message, make_tool_call, make_usage
 from openai import APIConnectionError, AuthenticationError, RateLimitError
 
-from baby_agent import agent, config
+from baby_agent import config, llm
 
 
 def rate_limit_error() -> RateLimitError:
@@ -38,7 +38,7 @@ def test_create_completion_retries_transient_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A couple of 429s are absorbed and the eventual success is returned."""
-    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
     attempts = {"n": 0}
 
     def flaky(**_kwargs: Any) -> SimpleNamespace:
@@ -47,7 +47,7 @@ def test_create_completion_retries_transient_failures(
             raise rate_limit_error()
         return ok_response()
 
-    result = agent.create_completion(client_that(flaky), model="m")  # type: ignore[arg-type]
+    result = llm.create_completion(client_that(flaky), model="m")  # type: ignore[arg-type]
     assert result.choices[0].message.content == "ok"
     assert attempts["n"] == 3
 
@@ -56,20 +56,20 @@ def test_create_completion_gives_up_after_the_retry_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Persistent transient failures raise, mentioning the exhausted retry count."""
-    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
 
     def always_429(**_kwargs: Any) -> SimpleNamespace:
         raise rate_limit_error()
 
     with pytest.raises(RuntimeError, match=f"{config.MAX_API_RETRIES} retries"):
-        agent.create_completion(client_that(always_429), model="m")  # type: ignore[arg-type]
+        llm.create_completion(client_that(always_429), model="m")  # type: ignore[arg-type]
 
 
 def test_create_completion_does_not_retry_permanent_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A non-transient error (e.g. auth) propagates immediately, not retried."""
-    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
     attempts = {"n": 0}
     response = httpx.Response(401, request=httpx.Request("POST", "http://api.test"))
 
@@ -78,7 +78,7 @@ def test_create_completion_does_not_retry_permanent_errors(
         raise AuthenticationError("bad key", response=response, body=None)
 
     with pytest.raises(AuthenticationError):
-        agent.create_completion(client_that(unauthorized), model="m")  # type: ignore[arg-type]
+        llm.create_completion(client_that(unauthorized), model="m")  # type: ignore[arg-type]
     assert attempts["n"] == 1
 
 
@@ -86,7 +86,7 @@ def test_connection_errors_are_treated_as_transient(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Connection drops are retried like rate limits."""
-    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
     attempts = {"n": 0}
 
     def flaky(**_kwargs: Any) -> SimpleNamespace:
@@ -95,7 +95,7 @@ def test_connection_errors_are_treated_as_transient(
             raise APIConnectionError(request=httpx.Request("POST", "http://api.test"))
         return ok_response()
 
-    agent.create_completion(client_that(flaky), model="m")  # type: ignore[arg-type]
+    llm.create_completion(client_that(flaky), model="m")  # type: ignore[arg-type]
     assert attempts["n"] == 2
 
 
@@ -103,23 +103,23 @@ def test_cost_prices_uncached_and_cached_input_separately() -> None:
     """Cached prompt tokens are billed at the lower rate; the split is the saving."""
     # gpt-5-nano rates: input 0.05, cached 0.005, output 0.40 (USD / 1M tokens)
     usage = make_usage(prompt=1_000_000, completion=1_000_000, cached=0)
-    assert agent.cost_of(usage, "gpt-5-nano") == pytest.approx(0.05 + 0.40)
+    assert llm.cost_of(usage, "gpt-5-nano") == pytest.approx(0.05 + 0.40)
 
     half_cached = make_usage(prompt=1_000_000, completion=0, cached=500_000)
-    assert agent.cost_of(half_cached, "gpt-5-nano") == pytest.approx(
+    assert llm.cost_of(half_cached, "gpt-5-nano") == pytest.approx(
         0.5 * 0.05 + 0.5 * 0.005
     )
 
 
 def test_cost_is_zero_when_it_cannot_be_computed() -> None:
     """An unknown model or missing usage costs nothing rather than crashing."""
-    assert agent.cost_of(make_usage(prompt=1000), "made-up-model") == 0.0
-    assert agent.cost_of(None, "gpt-5-nano") == 0.0
+    assert llm.cost_of(make_usage(prompt=1000), "made-up-model") == 0.0
+    assert llm.cost_of(None, "gpt-5-nano") == 0.0
 
 
 def test_cached_tokens_defaults_to_zero_when_absent() -> None:
     """Usage without a cached-tokens detail reads as zero cached."""
-    assert agent.cached_tokens_of(SimpleNamespace(prompt_tokens_details=None)) == 0
+    assert llm.cached_tokens_of(SimpleNamespace(prompt_tokens_details=None)) == 0
 
 
 def test_to_assistant_param_carries_tool_calls_and_tolerates_null_content() -> None:
@@ -127,7 +127,7 @@ def test_to_assistant_param_carries_tool_calls_and_tolerates_null_content() -> N
     message = make_message(
         content=None, tool_calls=[make_tool_call("c1", "read_file", '{"path": "a"}')]
     )
-    param = cast(dict[str, Any], agent.to_assistant_param(message))  # type: ignore[arg-type]
+    param = cast(dict[str, Any], llm.to_assistant_param(message))  # type: ignore[arg-type]
 
     assert param["role"] == "assistant"
     assert "content" not in param  # null content is dropped, not sent as None
@@ -138,6 +138,6 @@ def test_to_assistant_param_carries_tool_calls_and_tolerates_null_content() -> N
 def test_to_assistant_param_keeps_plain_text() -> None:
     """A plain assistant reply keeps its content and carries no tool calls."""
     message = make_message(content="hello")
-    param = cast(dict[str, Any], agent.to_assistant_param(message))  # type: ignore[arg-type]
+    param = cast(dict[str, Any], llm.to_assistant_param(message))  # type: ignore[arg-type]
     assert param["content"] == "hello"
     assert "tool_calls" not in param

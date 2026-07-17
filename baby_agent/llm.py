@@ -1,0 +1,104 @@
+"""The LLM boundary: retrying calls, cost accounting, response-to-request bridging."""
+
+import random
+import time
+from typing import Any
+
+from openai import APIConnectionError, InternalServerError, OpenAI, RateLimitError
+from openai.types.chat import (
+    ChatCompletion,
+    ChatCompletionAssistantMessageParam,
+    ChatCompletionMessage,
+)
+
+from baby_agent import config, tracing
+
+
+def to_assistant_param(
+    message: ChatCompletionMessage,
+) -> ChatCompletionAssistantMessageParam:
+    """Convert a response message to a plain request dict for the transcript."""
+    param: ChatCompletionAssistantMessageParam = {"role": "assistant"}
+    if message.content is not None:
+        param["content"] = message.content
+    if message.tool_calls:
+        param["tool_calls"] = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments,
+                },
+            }
+            for tc in message.tool_calls
+            if tc.type == "function"
+        ]
+    return param
+
+
+def cached_tokens_of(usage: Any) -> int:
+    """Return the prompt tokens served from cache, 0 if known."""
+    details = getattr(usage, "prompt_tokens_details", None)
+    return getattr(details, "cached_tokens", 0) or 0
+
+
+def cost_of(usage: Any, model: str) -> float:
+    """Estimate USD cost of one call, pricing cached input at its lower rate."""
+    rates = config.PRICING.get(model)
+    if rates is None or usage is None:
+        return 0.0
+
+    input_rate, cached_rate, output_rate = rates
+    cached = cached_tokens_of(usage)
+    uncached = usage.prompt_tokens - cached
+
+    return (
+        uncached * input_rate
+        + cached * cached_rate
+        + usage.completion_tokens * output_rate
+    ) / 1000000
+
+
+def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
+    """Call the chat API, retrying transient failures with exponential backoff."""
+    last_error: Exception | None = None
+    for attempt in range(config.MAX_API_RETRIES):
+        start = time.monotonic()
+        try:
+            resp = client.chat.completions.create(**kwargs)
+        except (APIConnectionError, RateLimitError, InternalServerError) as e:
+            last_error = e
+            delay = min(2**attempt + random.random(), 30)
+            print(
+                f"[api error: {type(e).__name__}; retry {attempt + 1}/{config.MAX_API_RETRIES} in {delay:.1f}s]"
+            )
+            tracing.trace(
+                "llm_retry",
+                error=type(e).__name__,
+                attempt=attempt + 1,
+                delay_s=round(delay, 1),
+            )
+            time.sleep(delay)
+            continue
+
+        usage = resp.usage
+        cost = cost_of(usage, kwargs.get("model", ""))
+        if tracing.tracer is not None:
+            tracing.tracer.total_cost_usd += cost
+        tracing.trace(
+            "llm_call",
+            model=kwargs.get("model"),
+            latency_ms=int((time.monotonic() - start) * 1000),
+            input_messages=len(kwargs.get("messages", [])),
+            prompt_tokens=usage.prompt_tokens if usage else None,
+            cached_tokens=cached_tokens_of(usage) if usage else None,
+            completion_tokens=usage.completion_tokens if usage else None,
+            cost_usd=round(cost, 6),
+            finish_reason=resp.choices[0].finish_reason,
+        )
+        return resp
+
+    raise RuntimeError(
+        f"API still failing after {config.MAX_API_RETRIES} retries"
+    ) from last_error
