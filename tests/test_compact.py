@@ -4,7 +4,7 @@ from typing import Any
 
 from helpers import ScriptedClient, assert_protocol_valid, make_message
 
-from baby_agent import agent
+from baby_agent import agent, tools
 
 
 def build_transcript(rounds: int, tools_per_round: int = 1) -> list[dict[str, Any]]:
@@ -69,7 +69,7 @@ def test_compact_is_a_noop_when_there_is_nothing_to_drop() -> None:
 
 def test_truncate_keeps_head_and_tail_and_reports_the_gap() -> None:
     """Long text is capped around a marker naming the dropped character count."""
-    result = agent.truncate("a" * 100, 10)
+    result = tools.truncate("a" * 100, 10)
 
     assert result.startswith("aaaaa")
     assert result.endswith("aaaaa")
@@ -78,4 +78,4 @@ def test_truncate_keeps_head_and_tail_and_reports_the_gap() -> None:
 
 def test_truncate_passes_short_text_through() -> None:
     """Text within the limit is returned identically."""
-    assert agent.truncate("short", 10) == "short"
+    assert tools.truncate("short", 10) == "short"

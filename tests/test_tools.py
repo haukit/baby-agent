@@ -6,36 +6,36 @@ from typing import Any, cast
 import pytest
 from helpers import make_tool_call
 
-from baby_agent import agent, config
+from baby_agent import config, tools
 
 
 def test_every_advertised_tool_is_dispatchable() -> None:
     """Each schema in TOOLS resolves to a function with matching parameters."""
     protocol_only = {"finish"}  # handled in the loop, not via TOOL_FUNCTIONS
-    for schema in agent.TOOLS:
+    for schema in tools.TOOLS:
         fn = cast(dict[str, Any], schema["function"])
         name = fn["name"]
         if name in protocol_only:
             continue
 
-        assert name in agent.TOOL_FUNCTIONS, f"{name} advertised but not dispatchable"
+        assert name in tools.TOOL_FUNCTIONS, f"{name} advertised but not dispatchable"
 
         params = set(fn["parameters"]["properties"])
-        accepted = set(agent.TOOL_FUNCTIONS[name].__code__.co_varnames)
+        accepted = set(tools.TOOL_FUNCTIONS[name].__code__.co_varnames)
 
         assert params <= accepted, f"{name} schema params {params} not all accepted"
 
 
 def test_resolve_path_accepts_paths_inside_the_workdir() -> None:
     """A relative path resolves to a location under WORKDIR."""
-    assert agent.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
+    assert tools.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
 
 
 @pytest.mark.parametrize("escape", ["../outside.txt", "/etc/passwd", "a/../../b"])
 def test_resolve_path_rejects_escapes(escape: str) -> None:
     """Paths that resolve outside WORKDIR are refused."""
-    with pytest.raises(agent.ToolError, match="outside the working directory"):
-        agent.resolve_path(escape)
+    with pytest.raises(tools.ToolError, match="outside the working directory"):
+        tools.resolve_path(escape)
 
 
 def test_resolve_path_rejects_symlink_escape(tmp_path: Any, monkeypatch: Any) -> None:
@@ -44,39 +44,39 @@ def test_resolve_path_rejects_symlink_escape(tmp_path: Any, monkeypatch: Any) ->
 
     (tmp_path / "link").symlink_to(tmp_path.parent)
 
-    with pytest.raises(agent.ToolError, match="outside the working directory"):
-        agent.resolve_path("link/secret.txt")
+    with pytest.raises(tools.ToolError, match="outside the working directory"):
+        tools.resolve_path("link/secret.txt")
 
 
 def test_read_file_reports_a_missing_file(monkeypatch: Any, tmp_path: Any) -> None:
     """Reading a nonexistent file is a corrective ToolError, not a crash."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
-    with pytest.raises(agent.ToolError, match="does not exist"):
-        agent.read_file("nope.txt")
+    with pytest.raises(tools.ToolError, match="does not exist"):
+        tools.read_file("nope.txt")
 
 
 def test_edit_file_requires_a_unique_match(monkeypatch: Any, tmp_path: Any) -> None:
     """edit_file replaces a single occurrence and refuses zero or many."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
-    agent.write_file("x.txt", "alpha\nbeta\nalpha\n")
+    tools.write_file("x.txt", "alpha\nbeta\nalpha\n")
 
-    with pytest.raises(agent.ToolError, match="not found"):
-        agent.edit_file("x.txt", "gamma", "z")
-    with pytest.raises(agent.ToolError, match="2 times"):
-        agent.edit_file("x.txt", "alpha", "z")
+    with pytest.raises(tools.ToolError, match="not found"):
+        tools.edit_file("x.txt", "gamma", "z")
+    with pytest.raises(tools.ToolError, match="2 times"):
+        tools.edit_file("x.txt", "alpha", "z")
 
-    agent.edit_file("x.txt", "beta", "BETA")
+    tools.edit_file("x.txt", "beta", "BETA")
 
-    assert agent.read_file("x.txt") == "alpha\nBETA\nalpha\n"
+    assert tools.read_file("x.txt") == "alpha\nBETA\nalpha\n"
 
 
 def test_run_shell_runs_an_allowlisted_command(monkeypatch: Any, tmp_path: Any) -> None:
     """A plain allowlisted command runs and reports its exit code and stdout."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
-    result = agent.run_shell("echo hello")
+    result = tools.run_shell("echo hello")
 
     assert "exit code: 0" in result and "hello" in result
 
@@ -95,18 +95,18 @@ def test_run_shell_runs_an_allowlisted_command(monkeypatch: Any, tmp_path: Any) 
 )
 def test_run_shell_rejects_unsafe_commands(command: str, fragment: str) -> None:
     """Disallowed programs and shell syntax are refused with a corrective error."""
-    with pytest.raises(agent.ToolError, match=fragment):
-        agent.run_shell(command)
+    with pytest.raises(tools.ToolError, match=fragment):
+        tools.run_shell(command)
 
 
 def test_run_shell_times_out(monkeypatch: Any, tmp_path: Any) -> None:
     """A command that runs too long is killed and reported, not left hanging."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
     monkeypatch.setattr(config, "COMMAND_TIMEOUT_SECONDS", 1)
-    monkeypatch.setattr(agent, "approve", lambda description: True)
+    monkeypatch.setattr(tools, "approve", lambda description: True)
 
-    with pytest.raises(agent.ToolError, match="timed out"):
-        agent.run_shell('python3 -c "import time; time.sleep(5)"')
+    with pytest.raises(tools.ToolError, match="timed out"):
+        tools.run_shell('python3 -c "import time; time.sleep(5)"')
 
 
 def test_run_shell_gates_arbitrary_code_on_approval(
@@ -114,10 +114,10 @@ def test_run_shell_gates_arbitrary_code_on_approval(
 ) -> None:
     """python3 needs approval; a denial comes back as a corrective error."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
-    monkeypatch.setattr(agent, "approve", lambda description: False)
+    monkeypatch.setattr(tools, "approve", lambda description: False)
 
-    with pytest.raises(agent.ToolError, match="declined"):
-        agent.run_shell('python3 -c "print(1)"')
+    with pytest.raises(tools.ToolError, match="declined"):
+        tools.run_shell('python3 -c "print(1)"')
 
 
 @pytest.mark.parametrize(
@@ -132,17 +132,17 @@ def test_execute_tool_returns_errors_as_strings(
     name: str, arguments: str, fragment: str
 ) -> None:
     """Malformed calls become "Error: ..." results the model can self-correct on."""
-    result = agent.execute_tool(name, arguments)
+    result = tools.execute_tool(name, arguments)
 
     assert result.startswith("Error:") and fragment in result
 
 
 def test_execute_tool_calls_preserves_order(monkeypatch: Any) -> None:
     """Results come back aligned with the calls, regardless of finish order."""
-    monkeypatch.setattr(agent, "TOOL_FUNCTIONS", {"echo": lambda text: text})
+    monkeypatch.setattr(tools, "TOOL_FUNCTIONS", {"echo": lambda text: text})
     calls = [make_tool_call(f"c{i}", "echo", f'{{"text": "{i}"}}') for i in range(4)]
 
-    assert agent.execute_tool_calls(calls) == [(f"c{i}", str(i)) for i in range(4)]
+    assert tools.execute_tool_calls(calls) == [(f"c{i}", str(i)) for i in range(4)]
 
 
 def test_execute_tool_calls_run_concurrently(monkeypatch: Any) -> None:
@@ -153,13 +153,13 @@ def test_execute_tool_calls_run_concurrently(monkeypatch: Any) -> None:
         barrier.wait()
         return text
 
-    monkeypatch.setattr(agent, "TOOL_FUNCTIONS", {"wait": wait})
+    monkeypatch.setattr(tools, "TOOL_FUNCTIONS", {"wait": wait})
 
     calls = [make_tool_call(f"c{i}", "wait", f'{{"text": "{i}"}}') for i in range(4)]
 
-    assert len(agent.execute_tool_calls(calls)) == 4  # no BrokenBarrierError
+    assert len(tools.execute_tool_calls(calls)) == 4  # no BrokenBarrierError
 
 
 def test_execute_tool_calls_handles_empty_batch() -> None:
     """A turn with no non-finish calls yields no results."""
-    assert agent.execute_tool_calls([]) == []
+    assert tools.execute_tool_calls([]) == []

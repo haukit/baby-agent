@@ -4,14 +4,14 @@ import builtins
 
 import pytest
 
-from baby_agent import agent
+from baby_agent import tools
 
 
 def test_ask_user_returns_the_stripped_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The human's typed answer comes back trimmed of whitespace."""
     monkeypatch.setattr(builtins, "input", lambda _prompt="": "  postgres  ")
 
-    assert agent.ask_user("which database?") == "postgres"
+    assert tools.ask_user("which database?") == "postgres"
 
 
 def test_ask_user_proceeds_when_no_human_is_present(
@@ -24,7 +24,7 @@ def test_ask_user_proceeds_when_no_human_is_present(
 
     monkeypatch.setattr(builtins, "input", eof)
 
-    answer = agent.ask_user("which database?")
+    answer = tools.ask_user("which database?")
 
     assert "No human is available" in answer
 
@@ -35,7 +35,7 @@ def test_ask_user_treats_a_blank_answer_as_no_answer(
     """An empty reply is handled like an absent human, not an empty instruction."""
     monkeypatch.setattr(builtins, "input", lambda _prompt="": "   ")
 
-    assert "No human is available" in agent.ask_user("which database?")
+    assert "No human is available" in tools.ask_user("which database?")
 
 
 def test_approve_auto_approves_when_the_env_flag_is_set(
@@ -44,7 +44,7 @@ def test_approve_auto_approves_when_the_env_flag_is_set(
     """AGENT_AUTO_APPROVE=1 grants without prompting (for headless eval runs)."""
     monkeypatch.setenv("AGENT_AUTO_APPROVE", "1")
 
-    assert agent.approve("run_shell: python3 x.py") is True
+    assert tools.approve("run_shell: python3 x.py") is True
 
 
 def test_approve_grants_on_yes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,7 +52,7 @@ def test_approve_grants_on_yes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENT_AUTO_APPROVE", raising=False)
     monkeypatch.setattr(builtins, "input", lambda _prompt="": "y")
 
-    assert agent.approve("run_shell: python3 x.py") is True
+    assert tools.approve("run_shell: python3 x.py") is True
 
 
 def test_approve_fails_closed_without_a_terminal(
@@ -66,7 +66,7 @@ def test_approve_fails_closed_without_a_terminal(
 
     monkeypatch.setattr(builtins, "input", eof)
 
-    assert agent.approve("run_shell: python3 x.py") is False
+    assert tools.approve("run_shell: python3 x.py") is False
 
 
 def test_approve_denies_on_anything_but_yes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,4 +74,4 @@ def test_approve_denies_on_anything_but_yes(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.delenv("AGENT_AUTO_APPROVE", raising=False)
     monkeypatch.setattr(builtins, "input", lambda _prompt="": "n")
 
-    assert agent.approve("run_shell: python3 x.py") is False
+    assert tools.approve("run_shell: python3 x.py") is False
