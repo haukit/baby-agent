@@ -1,7 +1,4 @@
 import json
-import os
-import sys
-from datetime import datetime
 from typing import Any
 
 from openai import OpenAI
@@ -176,58 +173,3 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
     _trace_end(session, "iteration_limit", config.MAX_ITERATIONS)
 
     return answer
-
-
-def main() -> None:
-    """Entry point: start a new run from a task, or resume a saved one."""
-    messages: list[ChatCompletionMessageParam]
-    redirect_instruction: str | None = None
-
-    if sys.argv[1:2] == ["--resume"] and len(sys.argv) in (3, 4):
-        run_id = sys.argv[2]
-        messages = persistence.load_run(run_id)
-        if len(sys.argv) == 4:
-            redirect_instruction = sys.argv[3]
-            messages = context.redirect(messages, redirect_instruction)
-    elif len(sys.argv) == 2 and not sys.argv[1].startswith("--"):
-        run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-        messages = context.build_messages(sys.argv[1])
-    else:
-        sys.exit(
-            'usage: uv run agent.py "<task>" | uv run agent.py --resume <run_id> ["new instruction"]'
-        )
-
-    if not os.environ.get("OPENAI_API_KEY"):
-        sys.exit("OPENAI_API_KEY is not set.")
-
-    tracing.tracer = tracing.Tracer(run_id)
-    tracing.trace(
-        "run_start",
-        task=str(messages[1].get("content", ""))[:500],
-        model=config.MODEL,
-        resumed=sys.argv[1] == "--resume",
-        redirect=redirect_instruction,
-    )
-
-    print(f"[run {run_id}]; trace: {tracing.tracer.path.relative_to(config.WORKDIR)}")
-    try:
-        print(f"\n{run_agent(messages, run_id)}")
-    except KeyboardInterrupt:
-        tracing.trace(
-            "run_end",
-            outcome="interrupted",
-            cost_usd=tracing.run_cost(),
-        )
-        print(
-            f'\n[interrupted; resume with: uv run agent.py --resume {run_id} ["optional new instruction"]]'
-        )
-    except Exception as e:
-        tracing.trace(
-            "run_end",
-            outcome="crashed",
-            error=repr(e),
-            cost_usd=tracing.run_cost(),
-        )
-        raise e
-    finally:
-        print(f"[cost: ${tracing.tracer.total_cost_usd:.4f}]")

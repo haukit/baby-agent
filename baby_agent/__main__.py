@@ -1,4 +1,6 @@
-from baby_agent.agent import main
+# A minimal tool-calling agent
 
-if __name__ == "__main__":
-    main()
+from baby_agent.agent import AgentSession, run_agent
+from baby_agent.cli import main
+
+__all__ = ["AgentSession", "main", "run_agent"]

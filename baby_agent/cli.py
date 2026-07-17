@@ -1,0 +1,86 @@
+import argparse
+import os
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+
+from openai.types.chat import ChatCompletionMessageParam
+
+from baby_agent import agent, config, context, persistence, tracing
+
+
+@dataclass
+class Args:
+    task: str | None
+    resume: str | None
+    message: str | None
+
+
+def parse_args(argv: list[str]) -> Args:
+    parser = argparse.ArgumentParser(prog="baby_agent")
+
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("task", nargs="?", help="task for a new run")
+    mode.add_argument("--resume", metavar="RUN_ID", help="resume a saved run by id")
+
+    parser.add_argument(
+        "-m", "--message", help="new instruction to inject when resuming"
+    )
+
+    ns = parser.parse_args(argv)
+    if ns.message and not ns.resume:
+        parser.error("--message only applies with --resume")
+
+    return Args(task=ns.task, resume=ns.resume, message=ns.message)
+
+
+def main() -> None:
+    """Entry point: start a new run from a task, or resume a saved one."""
+    args = parse_args(sys.argv[1:])
+
+    messages: list[ChatCompletionMessageParam]
+    if args.resume is not None:
+        run_id = args.resume
+        messages = persistence.load_run(run_id)
+        if args.message is not None:
+            messages = context.redirect(messages, args.message)
+    else:
+        run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+        messages = context.build_messages(args.task or "")
+
+    if not os.environ.get("OPENAI_API_KEY"):
+        sys.exit("OPENAI_API_KEY is not set.")
+
+    tracing.tracer = tracing.Tracer(run_id)
+    tracing.trace(
+        "run_start",
+        task=str(messages[1].get("content", ""))[:500],
+        model=config.MODEL,
+        resumed=args.resume is not None,
+        redirect=args.message,
+    )
+
+    print(f"[run {run_id}]; trace: {tracing.tracer.path.relative_to(config.WORKDIR)}")
+
+    try:
+        print(f"\n{agent.run_agent(messages, run_id)}")
+    except KeyboardInterrupt:
+        tracing.trace(
+            "run_end",
+            outcome="interrupted",
+            cost_usd=tracing.run_cost(),
+        )
+
+        print(
+            f'\n[interrupted; resume with: python -m baby_agent --resume {run_id} --message ["optional new instruction"]]'
+        )
+    except Exception as e:
+        tracing.trace(
+            "run_end",
+            outcome="crashed",
+            error=repr(e),
+            cost_usd=tracing.run_cost(),
+        )
+        raise
+    finally:
+        print(f"[cost: ${tracing.tracer.total_cost_usd:.4f}]")
