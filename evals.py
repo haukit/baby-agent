@@ -15,7 +15,6 @@ from typing import Any
 from openai import OpenAI
 
 PROJECT = Path(__file__).resolve().parent
-AGENT = PROJECT / "agent.py"
 JUDGE_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-nano")
 RUN_TIMEOUT_SECONDS = 300
 PASS_THRESHOLD = 0.66  # a case passes if at least this share of trials pass
@@ -100,7 +99,16 @@ def run_case(case: EvalCase) -> RunResult:
         env["AGENT_AUTO_APPROVE"] = "1"
 
     proc = subprocess.run(
-        ["uv", "run", "--project", str(PROJECT), "python", str(AGENT), case.task],
+        [
+            "uv",
+            "run",
+            "--project",
+            str(PROJECT),
+            "python",
+            "-m",
+            "baby_agent",
+            case.task,
+        ],
         cwd=workdir,
         env=env,
         stdin=subprocess.DEVNULL,

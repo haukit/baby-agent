@@ -876,7 +876,3 @@ def main() -> None:
         raise e
     finally:
         print(f"[cost: ${tracer.total_cost_usd:.4f}]")
-
-
-if __name__ == "__main__":
-    main()
