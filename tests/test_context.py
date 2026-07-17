@@ -4,7 +4,7 @@ from typing import Any, cast
 
 import pytest
 
-from baby_agent import agent, config, tools
+from baby_agent import config, context, tools
 
 
 def as_dicts(messages: Any) -> list[dict[str, Any]]:
@@ -45,7 +45,7 @@ def test_only_external_tools_are_marked_untrusted() -> None:
 
 def test_build_messages_without_memory_is_system_and_task() -> None:
     """A fresh workspace seeds exactly [system, task] with no memory block."""
-    messages = as_dicts(agent.build_messages("do the thing"))
+    messages = as_dicts(context.build_messages("do the thing"))
 
     assert len(messages) == 2
     assert messages[0]["role"] == "system"
@@ -56,7 +56,7 @@ def test_build_messages_without_memory_is_system_and_task() -> None:
 def test_build_messages_folds_memory_into_the_system_message() -> None:
     """Saved notes ride inside messages[0], preserving the [system, task] shape."""
     config.MEMORY_FILE.write_text("- the user prefers tabs\n")
-    messages = as_dicts(agent.build_messages("next task"))
+    messages = as_dicts(context.build_messages("next task"))
 
     assert len(messages) == 2  # compact() depends on messages[0:2]
     assert messages[1]["content"] == "next task"
@@ -69,7 +69,7 @@ def test_redirect_appends_a_framed_user_instruction() -> None:
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "original"},
     ]
-    result = as_dicts(agent.redirect(list(saved), "do Y instead"))
+    result = as_dicts(context.redirect(list(saved), "do Y instead"))
 
     assert len(result) == len(saved) + 1
     assert result[-1]["role"] == "user"
@@ -82,6 +82,6 @@ def test_redirect_leaves_earlier_messages_untouched(
 ) -> None:
     """Redirection only adds; it never rewrites the resumed transcript."""
     saved: list[Any] = [{"role": "system", "content": "sys"}]
-    result = agent.redirect(saved, "go")
+    result = context.redirect(saved, "go")
 
     assert result[0] == {"role": "system", "content": "sys"}

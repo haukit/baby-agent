@@ -10,7 +10,7 @@ from helpers import (
 )
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent, config
+from baby_agent import agent, config, persistence
 
 START: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
@@ -83,7 +83,7 @@ def test_saved_transcript_answers_every_tool_call(
 
     agent.run_agent(list(START), "run-protocol")
 
-    assert_protocol_valid(agent.load_run("run-protocol"))
+    assert_protocol_valid(persistence.load_run("run-protocol"))
 
 
 def test_free_text_reply_forces_a_finish_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,7 +144,7 @@ def test_mid_task_prose_forces_finish_only_once(
 
     assert agent.run_agent(list(START), "run-once") == "forced"
 
-    saved = agent.load_run("run-once")
+    saved = persistence.load_run("run-once")
     forces = [
         message
         for message in saved

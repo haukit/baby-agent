@@ -4,7 +4,7 @@ from typing import Any
 
 from helpers import ScriptedClient, assert_protocol_valid, make_message
 
-from baby_agent import agent, tools
+from baby_agent import context, tools
 
 
 def build_transcript(rounds: int, tools_per_round: int = 1) -> list[dict[str, Any]]:
@@ -42,14 +42,14 @@ def test_compact_never_orphans_a_tool_message() -> None:
     for rounds in range(1, 12):
         for per_round in (1, 2, 3):
             original = build_transcript(rounds, per_round)
-            result = agent.compact(summariser(), original)  # type: ignore[arg-type]
+            result = context.compact(summariser(), original)  # type: ignore[arg-type]
             assert_protocol_valid(result)
 
 
 def test_compact_keeps_system_and_task_verbatim() -> None:
     """messages[0:2] survive compaction; the middle becomes a summary message."""
     original = build_transcript(rounds=11)
-    result = agent.compact(summariser(), original)  # type: ignore[arg-type]
+    result = context.compact(summariser(), original)  # type: ignore[arg-type]
 
     assert result[0] == original[0]
     assert result[1] == original[1]
@@ -63,7 +63,7 @@ def test_compact_is_a_noop_when_there_is_nothing_to_drop() -> None:
     client = summariser()
     short = build_transcript(rounds=1)
 
-    assert agent.compact(client, short) == short  # type: ignore[arg-type]
+    assert context.compact(client, short) == short  # type: ignore[arg-type]
     assert client.calls == []
 
 
