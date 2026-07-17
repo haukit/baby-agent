@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from baby_agent import agent, config
+from baby_agent import agent, config, tracing
 
 # Module-level attributes individual tests reassign directly;
 # snapshot + restore so a patch in one test never leaks into the next.
@@ -21,7 +21,7 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Point file-backed state at a temp dir and revert any global mutations."""
     monkeypatch.setattr(config, "RUNS_DIR", tmp_path / ".agent-runs")
     monkeypatch.setattr(config, "MEMORY_FILE", tmp_path / ".agent-memory.md")
-    monkeypatch.setattr(agent, "tracer", None)
+    monkeypatch.setattr(tracing, "tracer", None)
 
     saved = {name: getattr(agent, name) for name in _MUTATED_ATTRS}
     saved_input = builtins.input

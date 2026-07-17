@@ -5,7 +5,6 @@ import random
 import shlex
 import subprocess
 import sys
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +19,8 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
-from baby_agent import config
+from baby_agent import config, tracing
+from baby_agent.errors import ToolError
 
 TOOLS: list[ChatCompletionFunctionToolParam] = [
     {
@@ -148,44 +148,6 @@ TOOLS: list[ChatCompletionFunctionToolParam] = [
 ]
 
 
-class ToolError(Exception):
-    """Tool failure whose message goes back to the model for self-correction."""
-
-
-class Tracer:
-    """Append-only JSONL event log for one run."""
-
-    def __init__(self, run_id: str) -> None:
-        config.RUNS_DIR.mkdir(exist_ok=True)
-        self.path = config.RUNS_DIR / f"{run_id}.trace.jsonl"
-        self.total_cost_usd = 0.0
-        self._lock = threading.Lock()  # tool calls may emit from parallel threads
-
-    def emit(self, event: str, **fields: object) -> None:
-        """Append one timestamped event as a single JSONL line."""
-        record = {
-            "ts": datetime.now().isoformat(timespec="milliseconds"),
-            "event": event,
-            **fields,
-        }
-        with self._lock, self.path.open("a") as f:
-            f.write(json.dumps(record) + "\n")
-
-
-tracer: Tracer | None = None  # set by main; module-level so any layer can trace
-
-
-def trace(event: str, **fields: object) -> None:
-    """Emit a trace event if tracing is active."""
-    if tracer is not None:
-        tracer.emit(event, **fields)
-
-
-def run_cost() -> float | None:
-    """Total USD spent so far this run, or None is tracing is off."""
-    return round(tracer.total_cost_usd, 6) if tracer is not None else None
-
-
 def resolve_path(path: str) -> Path:
     """Resolve a path inside WORKDIR, rejecting anything that escapes it."""
     resolved = (config.WORKDIR / path).resolve()
@@ -245,7 +207,7 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
 def approve(description: str) -> bool:
     """Ask the human to approve an action; fail closed if no terminal answers."""
     if os.environ.get("AGENT_AUTO_APPROVE") == "1":
-        trace("approval", description=description, granted=True, auto=True)
+        tracing.trace("approval", description=description, granted=True, auto=True)
         return True
 
     try:
@@ -254,7 +216,7 @@ def approve(description: str) -> bool:
         reply = ""
 
     granted = reply.strip().lower() == "y"
-    trace("approval", description=description, granted=granted)
+    tracing.trace("approval", description=description, granted=granted)
     return granted
 
 
@@ -327,13 +289,13 @@ def remember(note: str) -> str:
         line[2:].strip() for line in load_memory().splitlines() if line.startswith("- ")
     }
     if note in existing:
-        trace("remember", note=note, duplicate=True)
+        tracing.trace("remember", note=note, duplicate=True)
         return f"Already in memory: {note}"
 
     with config.MEMORY_FILE.open("a") as f:
         f.write(f"- {note}\n")
 
-    trace("remember", note=note, duplicate=False)
+    tracing.trace("remember", note=note, duplicate=False)
 
     return f"Saved to memory: {note}"
 
@@ -345,7 +307,7 @@ def ask_user(question: str) -> str:
     except EOFError:
         answer = ""
 
-    trace("ask_user", question=question, answered=bool(answer))
+    tracing.trace("ask_user", question=question, answered=bool(answer))
 
     if not answer:
         return "No human is available to answer. Proceed using your best judgement and state any assumptions you make."
@@ -395,7 +357,7 @@ def run_tool_call(call: Any) -> tuple[str, str]:
     if fn.name in UNTRUSTED_TOOLS and not is_error:
         result = wrap_untrusted(fn.name, result)
 
-    trace(
+    tracing.trace(
         "tool_call",
         name=fn.name,
         arguments=fn.arguments[:1000],
@@ -517,7 +479,7 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
             print(
                 f"[api error: {type(e).__name__}; retry {attempt + 1}/{config.MAX_API_RETRIES} in {delay:.1f}s]"
             )
-            trace(
+            tracing.trace(
                 "llm_retry",
                 error=type(e).__name__,
                 attempt=attempt + 1,
@@ -528,9 +490,9 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
 
         usage = resp.usage
         cost = cost_of(usage, kwargs.get("model", ""))
-        if tracer is not None:
-            tracer.total_cost_usd += cost
-        trace(
+        if tracing.tracer is not None:
+            tracing.tracer.total_cost_usd += cost
+        tracing.trace(
             "llm_call",
             model=kwargs.get("model"),
             latency_ms=int((time.monotonic() - start) * 1000),
@@ -580,7 +542,7 @@ def compact(
         },
         *messages[tail_start:],
     ]
-    trace(
+    tracing.trace(
         "compaction",
         messages_before=len(messages),
         messages_after=len(compacted),
@@ -659,12 +621,12 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
             answer = wrap_up(
                 client, messages, f"token budget {config.TOKEN_BUDGET} exhausted"
             )
-            trace(
+            tracing.trace(
                 "run_end",
                 outcome="token_budget",
                 iterations=iteration,
                 tokens_used=tokens_used,
-                cost_usd=run_cost(),
+                cost_usd=tracing.run_cost(),
             )
             return answer
 
@@ -686,17 +648,17 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
             if forcing_finish:
                 # We already forced finish but the model still returned prose; accept it
                 save_run(run_id, messages)
-                trace(
+                tracing.trace(
                     "run_end",
                     outcome="free_text",
                     iterations=iteration + 1,
                     tokens_used=tokens_used,
-                    cost_usd=run_cost(),
+                    cost_usd=tracing.run_cost(),
                 )
                 return message.content or ""
 
             forcing_finish = True
-            trace("force_finish", reason="free_text_reply")
+            tracing.trace("force_finish", reason="free_text_reply")
             messages.append(
                 {
                     "role": "user",
@@ -735,12 +697,12 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
             except json.JSONDecodeError:
                 summary = finish_call.function.arguments
 
-            trace(
+            tracing.trace(
                 "run_end",
                 outcome="finished",
                 iterations=iteration + 1,
                 tokens_used=tokens_used,
-                cost_usd=run_cost(),
+                cost_usd=tracing.run_cost(),
             )
 
             return summary
@@ -756,12 +718,12 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
     answer = wrap_up(
         client, messages, f"iteration limit ({config.MAX_ITERATIONS}) reached"
     )
-    trace(
+    tracing.trace(
         "run_end",
         outcome="iteration_limit",
         iterations=config.MAX_ITERATIONS,
         tokens_used=tokens_used,
-        cost_usd=run_cost(),
+        cost_usd=tracing.run_cost(),
     )
     return answer
 
@@ -788,9 +750,8 @@ def main() -> None:
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
 
-    global tracer
-    tracer = Tracer(run_id)
-    trace(
+    tracing.tracer = tracing.Tracer(run_id)
+    tracing.trace(
         "run_start",
         task=str(messages[1].get("content", ""))[:500],
         model=config.MODEL,
@@ -798,25 +759,25 @@ def main() -> None:
         redirect=redirect_instruction,
     )
 
-    print(f"[run {run_id}]; trace: {tracer.path.relative_to(config.WORKDIR)}")
+    print(f"[run {run_id}]; trace: {tracing.tracer.path.relative_to(config.WORKDIR)}")
     try:
         print(f"\n{run_agent(messages, run_id)}")
     except KeyboardInterrupt:
-        trace(
+        tracing.trace(
             "run_end",
             outcome="interrupted",
-            cost_usd=run_cost(),
+            cost_usd=tracing.run_cost(),
         )
         print(
             f'\n[interrupted; resume with: uv run agent.py --resume {run_id} ["optional new instruction"]]'
         )
     except Exception as e:
-        trace(
+        tracing.trace(
             "run_end",
             outcome="crashed",
             error=repr(e),
-            cost_usd=run_cost(),
+            cost_usd=tracing.run_cost(),
         )
         raise e
     finally:
-        print(f"[cost: ${tracer.total_cost_usd:.4f}]")
+        print(f"[cost: ${tracing.tracer.total_cost_usd:.4f}]")
