@@ -6,7 +6,7 @@ from typing import Any, cast
 import pytest
 from helpers import make_tool_call
 
-from baby_agent import agent
+from baby_agent import agent, config
 
 
 def test_every_advertised_tool_is_dispatchable() -> None:
@@ -28,7 +28,7 @@ def test_every_advertised_tool_is_dispatchable() -> None:
 
 def test_resolve_path_accepts_paths_inside_the_workdir() -> None:
     """A relative path resolves to a location under WORKDIR."""
-    assert agent.resolve_path("sub/file.txt") == agent.WORKDIR / "sub/file.txt"
+    assert agent.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
 
 
 @pytest.mark.parametrize("escape", ["../outside.txt", "/etc/passwd", "a/../../b"])
@@ -40,7 +40,7 @@ def test_resolve_path_rejects_escapes(escape: str) -> None:
 
 def test_resolve_path_rejects_symlink_escape(tmp_path: Any, monkeypatch: Any) -> None:
     """A symlink inside the jail that points outside it is still refused."""
-    monkeypatch.setattr(agent, "WORKDIR", tmp_path)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
     (tmp_path / "link").symlink_to(tmp_path.parent)
 
@@ -50,7 +50,7 @@ def test_resolve_path_rejects_symlink_escape(tmp_path: Any, monkeypatch: Any) ->
 
 def test_read_file_reports_a_missing_file(monkeypatch: Any, tmp_path: Any) -> None:
     """Reading a nonexistent file is a corrective ToolError, not a crash."""
-    monkeypatch.setattr(agent, "WORKDIR", tmp_path)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
     with pytest.raises(agent.ToolError, match="does not exist"):
         agent.read_file("nope.txt")
@@ -58,7 +58,7 @@ def test_read_file_reports_a_missing_file(monkeypatch: Any, tmp_path: Any) -> No
 
 def test_edit_file_requires_a_unique_match(monkeypatch: Any, tmp_path: Any) -> None:
     """edit_file replaces a single occurrence and refuses zero or many."""
-    monkeypatch.setattr(agent, "WORKDIR", tmp_path)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
     agent.write_file("x.txt", "alpha\nbeta\nalpha\n")
 
@@ -74,7 +74,7 @@ def test_edit_file_requires_a_unique_match(monkeypatch: Any, tmp_path: Any) -> N
 
 def test_run_shell_runs_an_allowlisted_command(monkeypatch: Any, tmp_path: Any) -> None:
     """A plain allowlisted command runs and reports its exit code and stdout."""
-    monkeypatch.setattr(agent, "WORKDIR", tmp_path)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
 
     result = agent.run_shell("echo hello")
 
@@ -101,8 +101,8 @@ def test_run_shell_rejects_unsafe_commands(command: str, fragment: str) -> None:
 
 def test_run_shell_times_out(monkeypatch: Any, tmp_path: Any) -> None:
     """A command that runs too long is killed and reported, not left hanging."""
-    monkeypatch.setattr(agent, "WORKDIR", tmp_path)
-    monkeypatch.setattr(agent, "COMMAND_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
+    monkeypatch.setattr(config, "COMMAND_TIMEOUT_SECONDS", 1)
     monkeypatch.setattr(agent, "approve", lambda description: True)
 
     with pytest.raises(agent.ToolError, match="timed out"):
@@ -113,7 +113,7 @@ def test_run_shell_gates_arbitrary_code_on_approval(
     monkeypatch: Any, tmp_path: Any
 ) -> None:
     """python3 needs approval; a denial comes back as a corrective error."""
-    monkeypatch.setattr(agent, "WORKDIR", tmp_path)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
     monkeypatch.setattr(agent, "approve", lambda description: False)
 
     with pytest.raises(agent.ToolError, match="declined"):

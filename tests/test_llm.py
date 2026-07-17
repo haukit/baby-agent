@@ -8,7 +8,7 @@ import pytest
 from helpers import make_message, make_tool_call, make_usage
 from openai import APIConnectionError, AuthenticationError, RateLimitError
 
-from baby_agent import agent
+from baby_agent import agent, config
 
 
 def rate_limit_error() -> RateLimitError:
@@ -32,9 +32,6 @@ def ok_response() -> SimpleNamespace:
             SimpleNamespace(message=make_message(content="ok"), finish_reason="stop")
         ],
     )
-
-
-# --- retry policy ---
 
 
 def test_create_completion_retries_transient_failures(
@@ -64,7 +61,7 @@ def test_create_completion_gives_up_after_the_retry_cap(
     def always_429(**_kwargs: Any) -> SimpleNamespace:
         raise rate_limit_error()
 
-    with pytest.raises(RuntimeError, match=f"{agent.MAX_API_RETRIES} retries"):
+    with pytest.raises(RuntimeError, match=f"{config.MAX_API_RETRIES} retries"):
         agent.create_completion(client_that(always_429), model="m")  # type: ignore[arg-type]
 
 

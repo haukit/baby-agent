@@ -4,7 +4,7 @@ from typing import Any, cast
 
 import pytest
 
-from baby_agent import agent
+from baby_agent import agent, config
 
 
 def as_dicts(messages: Any) -> list[dict[str, Any]]:
@@ -55,15 +55,12 @@ def test_build_messages_without_memory_is_system_and_task() -> None:
 
 def test_build_messages_folds_memory_into_the_system_message() -> None:
     """Saved notes ride inside messages[0], preserving the [system, task] shape."""
-    agent.MEMORY_FILE.write_text("- the user prefers tabs\n")
+    config.MEMORY_FILE.write_text("- the user prefers tabs\n")
     messages = as_dicts(agent.build_messages("next task"))
 
     assert len(messages) == 2  # compact() depends on messages[0:2]
     assert messages[1]["content"] == "next task"
     assert "the user prefers tabs" in str(messages[0]["content"])
-
-
-# --- redirection on resume ---
 
 
 def test_redirect_appends_a_framed_user_instruction() -> None:

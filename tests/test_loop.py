@@ -10,7 +10,7 @@ from helpers import (
 )
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent
+from baby_agent import agent, config
 
 START: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
@@ -104,7 +104,7 @@ def test_free_text_reply_forces_a_finish_call(monkeypatch: pytest.MonkeyPatch) -
 
     assert agent.run_agent(list(START), "run-force") == "properly done"
     assert client.calls[0]["tool_choice"] == "auto"
-    assert client.calls[1]["tool_choice"] == agent.FINISH_TOOL_CHOICE
+    assert client.calls[1]["tool_choice"] == config.FINISH_TOOL_CHOICE
 
 
 def test_forced_finish_that_still_returns_prose_is_accepted(
@@ -158,7 +158,7 @@ def test_iteration_limit_wraps_up_with_tools_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Hitting the cap forces a final text answer instead of stopping silently."""
-    monkeypatch.setattr(agent, "MAX_ITERATIONS", 2)
+    monkeypatch.setattr(config, "MAX_ITERATIONS", 2)
     client = install(
         monkeypatch,
         ScriptedClient(
@@ -184,7 +184,7 @@ def test_iteration_limit_wraps_up_with_tools_disabled(
 
 def test_token_budget_exhausted_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
     """Blowing the token budget ends the run through the same wrap-up path."""
-    monkeypatch.setattr(agent, "TOKEN_BUDGET", 50)
+    monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
     client = install(
         monkeypatch,
         ScriptedClient(
