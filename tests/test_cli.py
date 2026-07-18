@@ -1,6 +1,22 @@
+import subprocess
+import sys
+
 import pytest
 
 from baby_agent import cli
+
+
+def test_module_entrypoint_actually_invokes_main() -> None:
+    """`python -m baby_agent` runs the CLI (regression: __main__ must call main)."""
+    result = subprocess.run(
+        [sys.executable, "-m", "baby_agent"],
+        capture_output=True,
+        text=True,
+    )
+    # No task and no --resume: argparse rejects it, which proves main() executed
+    # rather than the module importing and silently exiting.
+    assert result.returncode != 0
+    assert "usage" in result.stderr.lower()
 
 
 def test_a_bare_task_is_a_new_run() -> None:
