@@ -59,7 +59,10 @@ def main() -> None:
         sys.exit("OPENAI_API_KEY is not set.")
 
     trace_path = config.RUNS_DIR / f"{run_id}.trace.jsonl"
-    tracing.recorder = tracing.Recorder([tracing.JsonlSink(trace_path)])
+    sinks: list[tracing.Sink] = [tracing.JsonlSink(trace_path)]
+    if isinstance(active_store, store.SqliteStore):
+        sinks.append(store.SqliteSink(active_store, run_id, config.PROJECT))
+    tracing.recorder = tracing.Recorder(sinks)
     tracing.emit(
         "run_start",
         task=str(messages[1].get("content", ""))[:500],

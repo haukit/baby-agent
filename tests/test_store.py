@@ -1,11 +1,14 @@
 """The Store contract, exercised identically against both backends."""
 
+import concurrent.futures
+import json
+import threading
 from pathlib import Path
 
 import pytest
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import config, store
+from baby_agent import config, store, tracing
 
 TRANSCRIPT: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
@@ -109,3 +112,54 @@ def test_get_store_honours_the_configured_backend(
     monkeypatch.setattr(config, "STORE_BACKEND", "sqlite")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "agent.db")
     assert isinstance(store.get_store(), store.SqliteStore)
+
+
+def test_save_event_splits_columns_from_payload(tmp_path: Path) -> None:
+    """An event's run/project/ts/event are columns; the rest becomes JSON."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_event(
+        "run-1",
+        "/proj",
+        {"ts": "t0", "event": "llm_call", "cost_usd": 0.01, "model": "m"},
+    )
+
+    row = s._conn.execute(
+        "SELECT run_id, project, ts, event, data_json FROM events"
+    ).fetchone()
+
+    assert row[:4] == ("run-1", "/proj", "t0", "llm_call")
+    assert json.loads(row[4]) == {"cost_usd": 0.01, "model": "m"}
+
+
+def test_sqlite_sink_persists_recorder_events(tmp_path: Path) -> None:
+    """A SqliteSink on the recorder lands each emitted event in the events table."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    recorder = tracing.Recorder([store.SqliteSink(s, "run-1", "/proj")])
+
+    recorder.emit("tool_call", name="read_file")
+
+    row = s._conn.execute(
+        "SELECT event, data_json, ts FROM events WHERE run_id = 'run-1'"
+    ).fetchone()
+
+    assert row[0] == "tool_call"
+    assert json.loads(row[1])["name"] == "read_file"
+    assert row[2] is not None  # the recorder stamped a timestamp the sink stored
+
+
+def test_save_event_is_safe_from_parallel_tool_threads(tmp_path: Path) -> None:
+    """Concurrent writers (as parallel tool calls emit) all land, none are lost."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    sink = store.SqliteSink(s, "run-1", "/proj")
+    barrier = threading.Barrier(4)
+
+    def emit_many(worker: int) -> None:
+        barrier.wait()  # release all writers at once to force contention
+        for seq in range(25):
+            sink.handle({"ts": "t", "event": "tool_call", "worker": worker, "seq": seq})
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(emit_many, range(4)))
+
+    count = s._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    assert count == 100  # 4 workers x 25 events, nothing dropped or errored

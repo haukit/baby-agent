@@ -222,6 +222,38 @@ class SqliteStore:
             self._conn.commit()
         return f"Saved to memory: {note}"
 
+    def save_event(self, run_id: str, project: str, record: dict[str, Any]) -> None:
+        """Record one trace event, splitting its fixed columns from the JSON payload."""
+        payload = {k: v for k, v in record.items() if k not in ("ts", "event")}
+
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO events (run_id, project, ts, event, data_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    project,
+                    record.get("ts"),
+                    record.get("event"),
+                    json.dumps(payload),
+                ),
+            )
+            self._conn.commit()
+
+
+class SqliteSink:
+    """A tracing sink that records each event in a SqliteStore's events table."""
+
+    def __init__(self, store: SqliteStore, run_id: str, project: str) -> None:
+        """Bind the sink to one run so every event is tagged with it."""
+        self._store = store
+        self._run_id = run_id
+        self._project = project
+
+    def handle(self, record: dict[str, Any]) -> None:
+        """Persist one event through the store."""
+        self._store.save_event(self._run_id, self._project, record)
+
 
 def get_store() -> Store:
     """Build the store selected by config.STORE_BACKEND."""
