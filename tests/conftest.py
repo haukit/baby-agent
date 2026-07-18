@@ -1,4 +1,4 @@
-"""Shared fixtures: isolate each test from real repo state and the tracer."""
+"""Shared fixtures: isolate each test from real repo state and the recorder."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,6 +13,6 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Point file-backed state at a temp dir and revert any global mutations."""
     monkeypatch.setattr(config, "RUNS_DIR", tmp_path / ".agent-runs")
     monkeypatch.setattr(config, "MEMORY_FILE", tmp_path / ".agent-memory.md")
-    monkeypatch.setattr(tracing, "tracer", None)
+    monkeypatch.setattr(tracing, "recorder", None)
 
     yield

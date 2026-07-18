@@ -1,41 +1,75 @@
-"""Run tracing: an-append only JSONL event log plus running cost accounting."""
+"""Run tracing: an observer that fans run events out to pluggable sinks."""
 
 import json
 import threading
 from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
 
-from baby_agent import config
+
+class Sink(Protocol):
+    """A consumer of run events; each event is a timestamped record."""
+
+    def handle(self, record: dict[str, Any]) -> None: ...
 
 
-class Tracer:
-    """Append-only JSONL event log for one run."""
+class JsonlSink:
+    """Append each event as one JSONL line to a run's trace file."""
 
-    def __init__(self, run_id: str) -> None:
-        config.RUNS_DIR.mkdir(exist_ok=True)
-        self.path = config.RUNS_DIR / f"{run_id}.trace.jsonl"
-        self.total_cost_usd = 0.0
+    def __init__(self, path: Path) -> None:
+        """Prepare the trace file's directory and guard writes across threads."""
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()  # tool calls may emit from parallel threads
 
+    def handle(self, record: dict[str, Any]) -> None:
+        """Append one event as a single JSONL line."""
+        with self._lock, self.path.open("a") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+class CostAggregator:
+    """Sink that keeps a running total of the spend reported by llm_call events."""
+
+    def __init__(self) -> None:
+        """Start the running total at zero."""
+        self.total_cost_usd = 0.0
+
+    def handle(self, record: dict[str, Any]) -> None:
+        """Add an llm_call's cost to the total; ignore every other event."""
+        if record["event"] == "llm_call":
+            self.total_cost_usd += float(record.get("cost_usd") or 0.0)
+
+
+class Recorder:
+    """Fan run events out to its sinks, timestamping each and totalling cost."""
+
+    def __init__(self, sinks: list[Sink]) -> None:
+        """Add the cost aggregator to the front of the given sinks."""
+        self.cost = CostAggregator()
+        self._sinks: list[Sink] = [self.cost, *sinks]
+
     def emit(self, event: str, **fields: object) -> None:
-        """Append one timestamped event as a single JSONL line."""
+        """Stamp one event with the time and hand it to every sink."""
         record = {
             "ts": datetime.now().isoformat(timespec="milliseconds"),
             "event": event,
             **fields,
         }
-        with self._lock, self.path.open("a") as f:
-            f.write(json.dumps(record) + "\n")
+        for sink in self._sinks:
+            sink.handle(record)
 
 
-tracer: Tracer | None = None  # set by main; module-level so any layer can trace
+# Installed by main; module-level so any layer can emit without threading it through.
+recorder: Recorder | None = None
 
 
-def trace(event: str, **fields: object) -> None:
-    """Emit a trace event if tracing is active."""
-    if tracer is not None:
-        tracer.emit(event, **fields)
+def emit(event: str, **fields: object) -> None:
+    """Emit a run event to the installed recorder, if tracing is active."""
+    if recorder is not None:
+        recorder.emit(event, **fields)
 
 
 def run_cost() -> float | None:
     """Total USD spent so far this run, or None if tracing is off."""
-    return round(tracer.total_cost_usd, 6) if tracer is not None else None
+    return round(recorder.cost.total_cost_usd, 6) if recorder is not None else None

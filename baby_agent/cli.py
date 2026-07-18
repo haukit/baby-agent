@@ -53,8 +53,9 @@ def main() -> None:
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
 
-    tracing.tracer = tracing.Tracer(run_id)
-    tracing.trace(
+    trace_path = config.RUNS_DIR / f"{run_id}.trace.jsonl"
+    tracing.recorder = tracing.Recorder([tracing.JsonlSink(trace_path)])
+    tracing.emit(
         "run_start",
         task=str(messages[1].get("content", ""))[:500],
         model=config.MODEL,
@@ -62,12 +63,12 @@ def main() -> None:
         redirect=args.message,
     )
 
-    print(f"[run {run_id}]; trace: {tracing.tracer.path.relative_to(config.WORKDIR)}")
+    print(f"[run {run_id}]; trace: {trace_path.relative_to(config.WORKDIR)}")
 
     try:
         print(f"\n{agent.run_agent(messages, run_id, meta)}")
     except KeyboardInterrupt:
-        tracing.trace(
+        tracing.emit(
             "run_end",
             outcome="interrupted",
             cost_usd=tracing.run_cost(),
@@ -77,7 +78,7 @@ def main() -> None:
             f'\n[interrupted; resume with: python -m baby_agent --resume {run_id} --message ["optional new instruction"]]'
         )
     except Exception as e:
-        tracing.trace(
+        tracing.emit(
             "run_end",
             outcome="crashed",
             error=repr(e),
@@ -85,4 +86,4 @@ def main() -> None:
         )
         raise
     finally:
-        print(f"[cost: ${tracing.tracer.total_cost_usd:.4f}]")
+        print(f"[cost: ${tracing.recorder.cost.total_cost_usd:.4f}]")

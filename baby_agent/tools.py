@@ -199,7 +199,7 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
 def approve(description: str) -> bool:
     """Ask the human to approve an action; fail closed if no terminal answers."""
     if os.environ.get("AGENT_AUTO_APPROVE") == "1":
-        tracing.trace("approval", description=description, granted=True, auto=True)
+        tracing.emit("approval", description=description, granted=True, auto=True)
         return True
 
     try:
@@ -208,7 +208,7 @@ def approve(description: str) -> bool:
         reply = ""
 
     granted = reply.strip().lower() == "y"
-    tracing.trace("approval", description=description, granted=granted)
+    tracing.emit("approval", description=description, granted=granted)
     return granted
 
 
@@ -281,13 +281,13 @@ def remember(note: str) -> str:
         line[2:].strip() for line in load_memory().splitlines() if line.startswith("- ")
     }
     if note in existing:
-        tracing.trace("remember", note=note, duplicate=True)
+        tracing.emit("remember", note=note, duplicate=True)
         return f"Already in memory: {note}"
 
     with config.MEMORY_FILE.open("a") as f:
         f.write(f"- {note}\n")
 
-    tracing.trace("remember", note=note, duplicate=False)
+    tracing.emit("remember", note=note, duplicate=False)
 
     return f"Saved to memory: {note}"
 
@@ -299,7 +299,7 @@ def ask_user(question: str) -> str:
     except EOFError:
         answer = ""
 
-    tracing.trace("ask_user", question=question, answered=bool(answer))
+    tracing.emit("ask_user", question=question, answered=bool(answer))
 
     if not answer:
         return "No human is available to answer. Proceed using your best judgement and state any assumptions you make."
@@ -349,7 +349,7 @@ def run_tool_call(call: Any) -> tuple[str, str]:
     if fn.name in UNTRUSTED_TOOLS and not is_error:
         result = wrap_untrusted(fn.name, result)
 
-    tracing.trace(
+    tracing.emit(
         "tool_call",
         name=fn.name,
         arguments=fn.arguments[:1000],

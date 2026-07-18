@@ -73,7 +73,7 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
             print(
                 f"[api error: {type(e).__name__}; retry {attempt + 1}/{config.MAX_API_RETRIES} in {delay:.1f}s]"
             )
-            tracing.trace(
+            tracing.emit(
                 "llm_retry",
                 error=type(e).__name__,
                 attempt=attempt + 1,
@@ -84,9 +84,7 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
 
         usage = resp.usage
         cost = cost_of(usage, kwargs.get("model", ""))
-        if tracing.tracer is not None:
-            tracing.tracer.total_cost_usd += cost
-        tracing.trace(
+        tracing.emit(
             "llm_call",
             model=kwargs.get("model"),
             latency_ms=int((time.monotonic() - start) * 1000),

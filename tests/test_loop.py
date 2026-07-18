@@ -209,8 +209,8 @@ def test_a_resumed_session_seeds_its_lifetime_counters(
 ) -> None:
     """Resuming a run continues its cost, tokens, and iterations rather than resetting."""
     monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
-    tracer = tracing.Tracer("run-seed")
-    monkeypatch.setattr(tracing, "tracer", tracer)
+    recorder = tracing.Recorder([])
+    monkeypatch.setattr(tracing, "recorder", recorder)
 
     session = agent.AgentSession(
         list(START),
@@ -220,7 +220,7 @@ def test_a_resumed_session_seeds_its_lifetime_counters(
 
     assert session.tokens_used == 200
     assert session.iterations == 4
-    assert tracer.total_cost_usd == 0.01
+    assert recorder.cost.total_cost_usd == 0.01
 
 
 def test_a_resumed_run_gets_a_fresh_token_budget(

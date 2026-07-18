@@ -30,8 +30,8 @@ class AgentSession:
         self.tokens_used = meta.tokens_used
         self.iterations = meta.iterations
         self._tokens_at_start = meta.tokens_used
-        if tracing.tracer is not None:
-            tracing.tracer.total_cost_usd = meta.cost_usd
+        if tracing.recorder is not None:
+            tracing.recorder.cost.total_cost_usd = meta.cost_usd
 
         self.forcing_finish = False
         self._last_usage: Any = None
@@ -69,7 +69,7 @@ class AgentSession:
 
         self.forcing_finish = True
 
-        tracing.trace("force_finish", reason="free_text_reply")
+        tracing.emit("force_finish", reason="free_text_reply")
 
         self.messages.append(
             {
@@ -164,7 +164,7 @@ class AgentSession:
 def _trace_end(session: AgentSession, outcome: str) -> None:
     """Persist final counters and emit the run_end event with them."""
     session.save(transcript=False)
-    tracing.trace(
+    tracing.emit(
         "run_end",
         outcome=outcome,
         iterations=session.iterations,

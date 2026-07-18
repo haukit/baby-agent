@@ -40,7 +40,7 @@ def compact(
         },
         *messages[tail_start:],
     ]
-    tracing.trace(
+    tracing.emit(
         "compaction",
         messages_before=len(messages),
         messages_after=len(compacted),
