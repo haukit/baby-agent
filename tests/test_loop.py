@@ -10,7 +10,7 @@ from helpers import (
 )
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent, config, persistence
+from baby_agent import agent, config, persistence, tracing
 
 START: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
@@ -202,3 +202,91 @@ def test_token_budget_exhausted_wraps_up(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert agent.run_agent(list(START), "run-budget") == "ran out of budget"
     assert client.calls[-1]["tool_choice"] == "none"
+
+
+def test_a_resumed_session_seeds_its_lifetime_counters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resuming a run continues its cost, tokens, and iterations rather than resetting."""
+    monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
+    tracer = tracing.Tracer("run-seed")
+    monkeypatch.setattr(tracing, "tracer", tracer)
+
+    session = agent.AgentSession(
+        list(START),
+        "run-seed",
+        persistence.RunMeta(tokens_used=200, cost_usd=0.01, iterations=4),
+    )
+
+    assert session.tokens_used == 200
+    assert session.iterations == 4
+    assert tracer.total_cost_usd == 0.01
+
+
+def test_a_resumed_run_gets_a_fresh_token_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget guards each invocation, so seeded lifetime tokens do not exhaust it."""
+    monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
+    monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
+
+    session = agent.AgentSession(
+        list(START), "run-fresh", persistence.RunMeta(tokens_used=10_000)
+    )
+
+    assert not session.over_budget()  # prior spend does not count against this leg
+
+    session.tokens_used += 60  # spend past the budget within this invocation
+    assert session.over_budget()
+
+
+def test_finished_run_persists_its_lifetime_counters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed run leaves behind the token and iteration totals it accrued."""
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[
+                        make_tool_call("c1", "run_shell", '{"command": "echo hi"}')
+                    ]
+                ),
+                make_message(
+                    tool_calls=[make_tool_call("c2", "finish", '{"summary": "done"}')]
+                ),
+            ],
+            usage=make_usage(prompt=10, completion=5, total=30),
+        ),
+    )
+
+    agent.run_agent(list(START), "run-counters")
+
+    meta = persistence.load_meta("run-counters")
+    assert meta.iterations == 2  # one advance per model call
+    assert meta.tokens_used == 60  # two calls at 30 total tokens each
+
+
+def test_resuming_accumulates_onto_the_earlier_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second leg builds its counters on top of the first, not from zero."""
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[make_tool_call("c9", "finish", '{"summary": "!"}')]
+                )
+            ],
+            usage=make_usage(total=30),
+        ),
+    )
+
+    prior = persistence.RunMeta(tokens_used=60, iterations=2)
+    agent.run_agent(list(START), "run-resumed", prior)
+
+    meta = persistence.load_meta("run-resumed")
+    assert meta.iterations == 3  # 2 prior + 1 this leg
+    assert meta.tokens_used == 90  # 60 prior + 30 this leg

@@ -13,23 +13,37 @@ from baby_agent import config, context, llm, persistence, tools, tracing
 class AgentSession:
     """Mutable state for one run, advanced a turn at a time by run_agent."""
 
-    def __init__(self, messages: list[ChatCompletionMessageParam], run_id: str) -> None:
-        """Start a session over a seeded transcript."""
+    def __init__(
+        self,
+        messages: list[ChatCompletionMessageParam],
+        run_id: str,
+        meta: persistence.RunMeta | None = None,
+    ) -> None:
+        """Start a session over a seeded transcript, resuming an earlier run's counters."""
+        meta = meta or persistence.RunMeta()
+
         self.messages = messages
         self.run_id = run_id
 
         self.client = OpenAI(max_retries=0)
 
-        self.tokens_used = 0
+        self.tokens_used = meta.tokens_used
+        self.iterations = meta.iterations
+        self._tokens_at_start = meta.tokens_used
+        if tracing.tracer is not None:
+            tracing.tracer.total_cost_usd = meta.cost_usd
+
         self.forcing_finish = False
         self._last_usage: Any = None
 
     def over_budget(self) -> bool:
-        """True once the run has spent its token budget."""
-        return self.tokens_used > config.TOKEN_BUDGET
+        """True once the invocation has spent its total budget (fresh on each resume)."""
+        return self.tokens_used - self._tokens_at_start > config.TOKEN_BUDGET
 
     def advance(self) -> ChatCompletionMessage:
         """Make one model call, record cost, append the reply, and return it."""
+        self.iterations += 1
+
         resp = llm.create_completion(
             self.client,
             model=config.MODEL,
@@ -131,26 +145,46 @@ class AgentSession:
 
         return resp.choices[0].message.content or ""
 
+    def _meta(self) -> persistence.RunMeta:
+        """Snapshot the run's lifetime counters for persistence."""
+        return persistence.RunMeta(
+            tokens_used=self.tokens_used,
+            cost_usd=tracing.run_cost() or 0.0,
+            iterations=self.iterations,
+        )
 
-def _trace_end(session: AgentSession, outcome: str, iterations: int) -> None:
-    """Emit the run_end event with the session's final counters."""
+    def save(self, *, transcript: bool = True) -> None:
+        """Persist the run's counters, and by default its transcript, together."""
+        if transcript:
+            persistence.save_run(self.run_id, self.messages)
+
+        persistence.save_meta(self.run_id, self._meta())
+
+
+def _trace_end(session: AgentSession, outcome: str) -> None:
+    """Persist final counters and emit the run_end event with them."""
+    session.save(transcript=False)
     tracing.trace(
         "run_end",
         outcome=outcome,
-        iterations=iterations,
+        iterations=session.iterations,
         tokens_used=session.tokens_used,
         cost_usd=tracing.run_cost(),
     )
 
 
-def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
+def run_agent(
+    messages: list[ChatCompletionMessageParam],
+    run_id: str,
+    meta: persistence.RunMeta | None = None,
+) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
-    session = AgentSession(messages, run_id)
+    session = AgentSession(messages, run_id, meta)
 
-    for iteration in range(config.MAX_ITERATIONS):
+    for _ in range(config.MAX_ITERATIONS):
         if session.over_budget():
             answer = session.wrap_up(f"token budget {config.TOKEN_BUDGET} exhausted")
-            _trace_end(session, "token_budget", iteration)
+            _trace_end(session, "token_budget")
             return answer
 
         message = session.advance()
@@ -158,18 +192,18 @@ def run_agent(messages: list[ChatCompletionMessageParam], run_id: str) -> str:
         if not message.tool_calls:
             answer = session.handle_free_text(message)
             if answer is not None:
-                _trace_end(session, "free_text", iteration + 1)
+                _trace_end(session, "free_text")
                 return answer
             continue
 
         summary = session.run_tools(message)
         if summary is not None:
-            _trace_end(session, "finished", iteration + 1)
+            _trace_end(session, "finished")
             return summary
 
         session.maybe_compact()
 
     answer = session.wrap_up(f"iteration limit ({config.MAX_ITERATIONS}) reached")
-    _trace_end(session, "iteration_limit", config.MAX_ITERATIONS)
+    _trace_end(session, "iteration_limit")
 
     return answer

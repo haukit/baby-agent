@@ -42,11 +42,13 @@ def main() -> None:
     if args.resume is not None:
         run_id = args.resume
         messages = persistence.load_run(run_id)
+        meta = persistence.load_meta(run_id)
         if args.message is not None:
             messages = context.redirect(messages, args.message)
     else:
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         messages = context.build_messages(args.task or "")
+        meta = persistence.RunMeta()
 
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
@@ -63,7 +65,7 @@ def main() -> None:
     print(f"[run {run_id}]; trace: {tracing.tracer.path.relative_to(config.WORKDIR)}")
 
     try:
-        print(f"\n{agent.run_agent(messages, run_id)}")
+        print(f"\n{agent.run_agent(messages, run_id, meta)}")
     except KeyboardInterrupt:
         tracing.trace(
             "run_end",
