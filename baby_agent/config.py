@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 
+import platformdirs
+
 MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-nano")
 SUMMARY_MODEL = os.environ.get("OPENAI_SUMMARY_MODEL", MODEL)
 
@@ -33,6 +35,14 @@ RUNS_DIR = WORKDIR / ".agent-runs"
 FINISH_TOOL_CHOICE = {"type": "function", "function": {"name": "finish"}}
 
 MEMORY_FILE = WORKDIR / ".agent-memory.md"
+
+# Persistence.
+# - "sqlite" keeps every run in one central DB (shared across projects).
+# - "file" keeps per-workdir JSON under RUNS_DIR.
+# Each run is tagged with its PROJECT.
+STORE_BACKEND = os.environ.get("AGENT_STORE", "sqlite")
+DB_PATH = Path(platformdirs.user_data_dir("baby-agent")) / "agent.db"
+PROJECT = str(WORKDIR)
 
 SYSTEM_PROMPT = f"""\
 You are a coding agent working in {WORKDIR}.

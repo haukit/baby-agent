@@ -1,0 +1,111 @@
+"""The Store contract, exercised identically against both backends."""
+
+from pathlib import Path
+
+import pytest
+from openai.types.chat import ChatCompletionMessageParam
+
+from baby_agent import config, store
+
+TRANSCRIPT: list[ChatCompletionMessageParam] = [
+    {"role": "system", "content": "sys"},
+    {"role": "user", "content": "the task"},
+]
+
+
+def make_store(name: str, tmp_path: Path) -> store.Store:
+    """Build the named backend pointed at temp state."""
+    if name == "file":
+        return store.FileStore()
+    return store.SqliteStore(tmp_path / "agent.db")
+
+
+BACKENDS = ["file", "sqlite"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_run_round_trips(backend: str, tmp_path: Path) -> None:
+    """A saved transcript loads back unchanged."""
+    s = make_store(backend, tmp_path)
+    s.save_run("run-1", config.PROJECT, TRANSCRIPT)
+
+    assert s.load_run("run-1") == TRANSCRIPT
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_load_run_raises_for_an_unknown_run(backend: str, tmp_path: Path) -> None:
+    """Loading a run that was never saved is a LookupError, not a silent empty."""
+    s = make_store(backend, tmp_path)
+
+    with pytest.raises(LookupError):
+        s.load_run("nope")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_meta_round_trips_and_defaults_to_zeros(backend: str, tmp_path: Path) -> None:
+    """Counters persist, and an unmetered run reads back as zeros."""
+    s = make_store(backend, tmp_path)
+    assert s.load_meta("run-1") == store.RunMeta()
+
+    s.save_meta("run-1", store.RunMeta(tokens_used=120, cost_usd=0.0034, iterations=5))
+
+    assert s.load_meta("run-1") == store.RunMeta(
+        tokens_used=120, cost_usd=0.0034, iterations=5
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_transcript_and_meta_are_saved_independently(
+    backend: str, tmp_path: Path
+) -> None:
+    """Saving meta does not clobber the transcript, and vice versa."""
+    s = make_store(backend, tmp_path)
+    s.save_run("run-1", config.PROJECT, TRANSCRIPT)
+    s.save_meta("run-1", store.RunMeta(tokens_used=99, iterations=3))
+
+    assert s.load_run("run-1") == TRANSCRIPT
+    assert s.load_meta("run-1").tokens_used == 99
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_remember_saves_dedupes_and_loads_back(backend: str, tmp_path: Path) -> None:
+    """A note is saved once, returned by load_memory, and not duplicated."""
+    s = make_store(backend, tmp_path)
+
+    assert "Saved to memory" in s.remember("prefers tabs", config.PROJECT, "run-1")
+    assert "- prefers tabs" in s.load_memory(config.PROJECT)
+
+    before = s.load_memory(config.PROJECT)
+    assert "Already in memory" in s.remember("prefers tabs", config.PROJECT, "run-1")
+    assert s.load_memory(config.PROJECT) == before
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_remember_rejects_an_empty_note(backend: str, tmp_path: Path) -> None:
+    """An empty or whitespace-only note is a ToolError, not a blank entry."""
+    s = make_store(backend, tmp_path)
+
+    with pytest.raises(store.ToolError, match="empty"):
+        s.remember("   ", config.PROJECT, "run-1")
+
+
+def test_sqlite_separates_memory_by_project(tmp_path: Path) -> None:
+    """The central store keeps each project's notes apart via the project tag."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.remember("fact A", "/work/proj-a", "run-a")
+    s.remember("fact B", "/work/proj-b", "run-b")
+
+    assert s.load_memory("/work/proj-a") == "- fact A"
+    assert s.load_memory("/work/proj-b") == "- fact B"
+
+
+def test_get_store_honours_the_configured_backend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """config.STORE_BACKEND selects which implementation get_store builds."""
+    monkeypatch.setattr(config, "STORE_BACKEND", "file")
+    assert isinstance(store.get_store(), store.FileStore)
+
+    monkeypatch.setattr(config, "STORE_BACKEND", "sqlite")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "agent.db")
+    assert isinstance(store.get_store(), store.SqliteStore)

@@ -2,20 +2,14 @@
 
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 
 from openai.types.chat import ChatCompletionMessageParam
 
 from baby_agent import config
+from baby_agent.store import RunMeta
 
-
-@dataclass
-class RunMeta:
-    """Lifetime counters for a run, carried across resumes alongside its transcript."""
-
-    tokens_used: int = 0
-    cost_usd: float = 0.0
-    iterations: int = 0
+__all__ = ["RunMeta", "load_meta", "load_run", "save_meta", "save_run"]
 
 
 def save_meta(run_id: str, meta: RunMeta) -> None:

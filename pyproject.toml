@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "openai>=2.45.0",
+    "platformdirs>=4.10.1",
 ]
 
 [dependency-groups]
