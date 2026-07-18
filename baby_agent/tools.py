@@ -13,6 +13,7 @@ from openai.types.chat import ChatCompletionFunctionToolParam
 
 from baby_agent import config, tracing
 from baby_agent.errors import ToolError
+from baby_agent.store import Store, get_store
 
 TOOLS: list[ChatCompletionFunctionToolParam] = [
     {
@@ -263,33 +264,24 @@ def run_shell(command: str) -> str:
     )
 
 
-def load_memory() -> str:
-    """Return long-term memory saved for this workspace, or '' if none exists."""
-    if not config.MEMORY_FILE.is_file():
-        return ""
+# The active run's store and id, so the stateless remember tool can reach them.
+# Set by run_agent for the run's lifetime; falls back to a fresh store if unset.
+_store: Store | None = None
+_run_id: str = ""
 
-    return config.MEMORY_FILE.read_text().strip()
+
+def use_store(store: Store, run_id: str) -> None:
+    """Point the remember tool at the active run's store, for the run's lifetime."""
+    global _store, _run_id
+    _store, _run_id = store, run_id
 
 
 def remember(note: str) -> str:
-    """Append a durable fact to long-term memory so future runs can load it."""
-    note = note.strip()
-    if not note:
-        raise ToolError("Cannot remember an empty note.")
-
-    existing = {
-        line[2:].strip() for line in load_memory().splitlines() if line.startswith("- ")
-    }
-    if note in existing:
-        tracing.emit("remember", note=note, duplicate=True)
-        return f"Already in memory: {note}"
-
-    with config.MEMORY_FILE.open("a") as f:
-        f.write(f"- {note}\n")
-
-    tracing.emit("remember", note=note, duplicate=False)
-
-    return f"Saved to memory: {note}"
+    """Save a durable fact to this project's memory via the active store."""
+    active = _store if _store is not None else get_store()
+    result = active.remember(note, config.PROJECT, _run_id)
+    tracing.emit("remember", note=note, duplicate=result.startswith("Already"))
+    return result
 
 
 def ask_user(question: str) -> str:

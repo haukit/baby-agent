@@ -52,7 +52,8 @@ def main() -> None:
             messages = context.redirect(messages, args.message)
     else:
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-        messages = context.build_messages(args.task or "")
+        memory = active_store.load_memory(config.PROJECT)
+        messages = context.build_messages(args.task or "", memory)
         meta = store.RunMeta()
 
     if not os.environ.get("OPENAI_API_KEY"):

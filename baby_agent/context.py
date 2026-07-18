@@ -5,7 +5,7 @@ import json
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import config, llm, tools, tracing
+from baby_agent import config, llm, tracing
 
 
 def compact(
@@ -48,10 +48,9 @@ def compact(
     return compacted
 
 
-def build_messages(task: str) -> list[ChatCompletionMessageParam]:
+def build_messages(task: str, memory: str) -> list[ChatCompletionMessageParam]:
     """Seed a transcript with the system prompt (plus any memory) and the task."""
     system = config.SYSTEM_PROMPT
-    memory = tools.load_memory()
     if memory:
         # Fold memory into the system message so the transcript stays
         # [system, task]; compact() depends on messages[0:2] being exactly that
