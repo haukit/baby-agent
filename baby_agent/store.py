@@ -240,6 +240,75 @@ class SqliteStore:
             )
             self._conn.commit()
 
+    # --- read side: queries for the dashboard ---
+
+    def projects(self) -> list[str]:
+        """Every distinct project that has runs, for the dashboard's project filter."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT project FROM runs WHERE project IS NOT NULL ORDER BY project"
+        ).fetchall()
+        return [project for (project,) in rows]
+
+    def list_runs(
+        self,
+        project: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Runs matching the filters, newest first, each with its terminal outcome.
+
+        `since`/`until` are inclusive YYYY-MM-DD dates compared against created_at.
+        Outcome is read from the run's last run_end event rather than stored on the row.
+        """
+        clauses = ["1 = 1"]
+        params: list[str] = []
+        if project:
+            clauses.append("r.project = ?")
+            params.append(project)
+        if since:
+            clauses.append("date(r.created_at) >= ?")
+            params.append(since)
+        if until:
+            clauses.append("date(r.created_at) <= ?")
+            params.append(until)
+
+        columns = [
+            "run_id",
+            "project",
+            "task",
+            "created_at",
+            "cost_usd",
+            "tokens",
+            "iterations",
+            "outcome",
+        ]
+        rows = self._conn.execute(
+            f"""
+            SELECT r.run_id, r.project, r.task, r.created_at,
+                   r.cost_usd, r.tokens, r.iterations,
+                   (SELECT json_extract(e.data_json, '$.outcome')
+                    FROM events e
+                    WHERE e.run_id = r.run_id AND e.event = 'run_end'
+                    ORDER BY e.id DESC LIMIT 1) AS outcome
+            FROM runs r
+            WHERE {" AND ".join(clauses)}
+            ORDER BY r.run_id DESC
+            """,
+            params,
+        ).fetchall()
+        return [dict(zip(columns, row)) for row in rows]
+
+    def run_events(self, run_id: str) -> list[dict[str, Any]]:
+        """Every event for a run, oldest first, with its JSON payload parsed."""
+        rows = self._conn.execute(
+            "SELECT ts, event, data_json FROM events WHERE run_id = ? ORDER BY id",
+            (run_id,),
+        ).fetchall()
+        return [
+            {"ts": ts, "event": event, "data": json.loads(data or "{}")}
+            for ts, event, data in rows
+        ]
+
 
 class SqliteSink:
     """A tracing sink that records each event in a SqliteStore's events table."""

@@ -10,6 +10,10 @@ dependencies = [
 ]
 
 [dependency-groups]
+dashboard = [
+    "pandas>=3.0.3",
+    "streamlit>=1.59.2",
+]
 dev = [
     "pyright>=1.1.411",
     "pytest>=9.1.1",

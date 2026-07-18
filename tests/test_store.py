@@ -163,3 +163,53 @@ def test_save_event_is_safe_from_parallel_tool_threads(tmp_path: Path) -> None:
 
     count = s._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
     assert count == 100  # 4 workers x 25 events, nothing dropped or errored
+
+
+def test_list_runs_derives_outcome_and_orders_newest_first(tmp_path: Path) -> None:
+    """Runs come back newest-first, with outcome pulled from their run_end event."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_run("20260101-000001", "/proj-a", TRANSCRIPT)
+    s.save_meta("20260101-000001", store.RunMeta(cost_usd=0.02, tokens_used=100))
+    s.save_event(
+        "20260101-000001", "/proj-a", {"event": "run_end", "outcome": "finished"}
+    )
+    s.save_run("20260101-000002", "/proj-b", TRANSCRIPT)  # no run_end yet
+
+    runs = s.list_runs()
+
+    assert [r["run_id"] for r in runs] == ["20260101-000002", "20260101-000001"]
+    finished = next(r for r in runs if r["run_id"] == "20260101-000001")
+    assert finished["outcome"] == "finished" and finished["cost_usd"] == 0.02
+    unfinished = next(r for r in runs if r["run_id"] == "20260101-000002")
+    assert unfinished["outcome"] is None  # no run_end event to derive from
+
+
+def test_list_runs_filters_by_project(tmp_path: Path) -> None:
+    """The project filter narrows the listing to one project."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_run("r1", "/proj-a", TRANSCRIPT)
+    s.save_run("r2", "/proj-b", TRANSCRIPT)
+
+    assert [r["run_id"] for r in s.list_runs(project="/proj-b")] == ["r2"]
+
+
+def test_projects_lists_each_distinct_project_once(tmp_path: Path) -> None:
+    """projects() returns each project a run touched, sorted, without duplicates."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_run("r1", "/proj-a", TRANSCRIPT)
+    s.save_run("r2", "/proj-a", TRANSCRIPT)
+    s.save_run("r3", "/proj-b", TRANSCRIPT)
+
+    assert s.projects() == ["/proj-a", "/proj-b"]
+
+
+def test_run_events_returns_parsed_payloads_in_order(tmp_path: Path) -> None:
+    """Events come back oldest-first with their JSON payload parsed into a dict."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_event("r1", "/proj", {"ts": "t0", "event": "run_start", "task": "do x"})
+    s.save_event("r1", "/proj", {"ts": "t1", "event": "llm_call", "cost_usd": 0.01})
+
+    events = s.run_events("r1")
+
+    assert [e["event"] for e in events] == ["run_start", "llm_call"]
+    assert events[1]["data"]["cost_usd"] == 0.01
