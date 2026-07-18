@@ -7,7 +7,8 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
-from baby_agent import config, context, llm, persistence, tools, tracing
+from baby_agent import config, context, llm, tools, tracing
+from baby_agent.store import RunMeta, Store, get_store
 
 
 class AgentSession:
@@ -17,13 +18,15 @@ class AgentSession:
         self,
         messages: list[ChatCompletionMessageParam],
         run_id: str,
-        meta: persistence.RunMeta | None = None,
+        meta: RunMeta | None = None,
+        store: Store | None = None,
     ) -> None:
         """Start a session over a seeded transcript, resuming an earlier run's counters."""
-        meta = meta or persistence.RunMeta()
+        meta = meta or RunMeta()
 
         self.messages = messages
         self.run_id = run_id
+        self.store = store or get_store()
 
         self.client = OpenAI(max_retries=0)
 
@@ -64,7 +67,7 @@ class AgentSession:
     def handle_free_text(self, message: ChatCompletionMessage) -> str | None:
         """After a prose reply, force one finish call; accept prose if already forced."""
         if self.forcing_finish:
-            persistence.save_run(self.run_id, self.messages)
+            self.store.save_run(self.run_id, config.PROJECT, self.messages)
             return message.content or ""
 
         self.forcing_finish = True
@@ -78,7 +81,7 @@ class AgentSession:
             }
         )
 
-        persistence.save_run(self.run_id, self.messages)
+        self.store.save_run(self.run_id, config.PROJECT, self.messages)
 
         return None
 
@@ -106,13 +109,13 @@ class AgentSession:
                 }
             )
 
-            persistence.save_run(self.run_id, self.messages)
+            self.store.save_run(self.run_id, config.PROJECT, self.messages)
             try:
                 return json.loads(finish_call.function.arguments).get("summary", "")
             except json.JSONDecodeError:
                 return finish_call.function.arguments
 
-        persistence.save_run(self.run_id, self.messages)
+        self.store.save_run(self.run_id, config.PROJECT, self.messages)
 
         return None
 
@@ -145,9 +148,9 @@ class AgentSession:
 
         return resp.choices[0].message.content or ""
 
-    def _meta(self) -> persistence.RunMeta:
+    def _meta(self) -> RunMeta:
         """Snapshot the run's lifetime counters for persistence."""
-        return persistence.RunMeta(
+        return RunMeta(
             tokens_used=self.tokens_used,
             cost_usd=tracing.run_cost() or 0.0,
             iterations=self.iterations,
@@ -156,9 +159,9 @@ class AgentSession:
     def save(self, *, transcript: bool = True) -> None:
         """Persist the run's counters, and by default its transcript, together."""
         if transcript:
-            persistence.save_run(self.run_id, self.messages)
+            self.store.save_run(self.run_id, config.PROJECT, self.messages)
 
-        persistence.save_meta(self.run_id, self._meta())
+        self.store.save_meta(self.run_id, self._meta())
 
 
 def _trace_end(session: AgentSession, outcome: str) -> None:
@@ -176,10 +179,11 @@ def _trace_end(session: AgentSession, outcome: str) -> None:
 def run_agent(
     messages: list[ChatCompletionMessageParam],
     run_id: str,
-    meta: persistence.RunMeta | None = None,
+    meta: RunMeta | None = None,
+    store: Store | None = None,
 ) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
-    session = AgentSession(messages, run_id, meta)
+    session = AgentSession(messages, run_id, meta, store)
 
     for _ in range(config.MAX_ITERATIONS):
         if session.over_budget():

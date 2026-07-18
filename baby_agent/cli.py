@@ -6,7 +6,7 @@ from datetime import datetime
 
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent, config, context, persistence, tracing
+from baby_agent import agent, config, context, store, tracing
 
 
 @dataclass
@@ -37,18 +37,23 @@ def parse_args(argv: list[str]) -> Args:
 def main() -> None:
     """Entry point: start a new run from a task, or resume a saved one."""
     args = parse_args(sys.argv[1:])
+    active_store = store.get_store()
 
     messages: list[ChatCompletionMessageParam]
     if args.resume is not None:
         run_id = args.resume
-        messages = persistence.load_run(run_id)
-        meta = persistence.load_meta(run_id)
+        try:
+            messages = active_store.load_run(run_id)
+        except LookupError:
+            sys.exit(f"No saved run {run_id!r}.")
+
+        meta = active_store.load_meta(run_id)
         if args.message is not None:
             messages = context.redirect(messages, args.message)
     else:
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         messages = context.build_messages(args.task or "")
-        meta = persistence.RunMeta()
+        meta = store.RunMeta()
 
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
@@ -66,7 +71,7 @@ def main() -> None:
     print(f"[run {run_id}]; trace: {trace_path.relative_to(config.WORKDIR)}")
 
     try:
-        print(f"\n{agent.run_agent(messages, run_id, meta)}")
+        print(f"\n{agent.run_agent(messages, run_id, meta, active_store)}")
     except KeyboardInterrupt:
         tracing.emit(
             "run_end",

@@ -13,6 +13,8 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Point file-backed state at a temp dir and revert any global mutations."""
     monkeypatch.setattr(config, "RUNS_DIR", tmp_path / ".agent-runs")
     monkeypatch.setattr(config, "MEMORY_FILE", tmp_path / ".agent-memory.md")
+    # Keep tests off the real central DB: the file backend uses the temp dirs above.
+    monkeypatch.setattr(config, "STORE_BACKEND", "file")
     monkeypatch.setattr(tracing, "recorder", None)
 
     yield

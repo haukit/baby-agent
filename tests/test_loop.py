@@ -10,7 +10,7 @@ from helpers import (
 )
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent, config, persistence, tracing
+from baby_agent import agent, config, store, tracing
 
 START: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
@@ -83,7 +83,7 @@ def test_saved_transcript_answers_every_tool_call(
 
     agent.run_agent(list(START), "run-protocol")
 
-    assert_protocol_valid(persistence.load_run("run-protocol"))
+    assert_protocol_valid(store.FileStore().load_run("run-protocol"))
 
 
 def test_free_text_reply_forces_a_finish_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,7 +144,7 @@ def test_mid_task_prose_forces_finish_only_once(
 
     assert agent.run_agent(list(START), "run-once") == "forced"
 
-    saved = persistence.load_run("run-once")
+    saved = store.FileStore().load_run("run-once")
     forces = [
         message
         for message in saved
@@ -215,7 +215,7 @@ def test_a_resumed_session_seeds_its_lifetime_counters(
     session = agent.AgentSession(
         list(START),
         "run-seed",
-        persistence.RunMeta(tokens_used=200, cost_usd=0.01, iterations=4),
+        store.RunMeta(tokens_used=200, cost_usd=0.01, iterations=4),
     )
 
     assert session.tokens_used == 200
@@ -231,7 +231,7 @@ def test_a_resumed_run_gets_a_fresh_token_budget(
     monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
 
     session = agent.AgentSession(
-        list(START), "run-fresh", persistence.RunMeta(tokens_used=10_000)
+        list(START), "run-fresh", store.RunMeta(tokens_used=10_000)
     )
 
     assert not session.over_budget()  # prior spend does not count against this leg
@@ -263,7 +263,7 @@ def test_finished_run_persists_its_lifetime_counters(
 
     agent.run_agent(list(START), "run-counters")
 
-    meta = persistence.load_meta("run-counters")
+    meta = store.FileStore().load_meta("run-counters")
     assert meta.iterations == 2  # one advance per model call
     assert meta.tokens_used == 60  # two calls at 30 total tokens each
 
@@ -284,9 +284,64 @@ def test_resuming_accumulates_onto_the_earlier_run(
         ),
     )
 
-    prior = persistence.RunMeta(tokens_used=60, iterations=2)
+    prior = store.RunMeta(tokens_used=60, iterations=2)
     agent.run_agent(list(START), "run-resumed", prior)
 
-    meta = persistence.load_meta("run-resumed")
+    meta = store.FileStore().load_meta("run-resumed")
     assert meta.iterations == 3  # 2 prior + 1 this leg
     assert meta.tokens_used == 90  # 60 prior + 30 this leg
+
+
+class RecordingStore:
+    """A store that records the save_run calls the loop makes through it."""
+
+    def __init__(self) -> None:
+        """Start with no recorded runs."""
+        self.runs: list[tuple[str, str]] = []
+
+    def save_run(
+        self, run_id: str, project: str, messages: list[ChatCompletionMessageParam]
+    ) -> None:
+        """Record the run id and project the loop tagged this save with."""
+        self.runs.append((run_id, project))
+
+    def load_run(self, run_id: str) -> list[ChatCompletionMessageParam]:
+        """Unused by this test; a fresh run never loads."""
+        raise LookupError(run_id)
+
+    def save_meta(self, run_id: str, meta: store.RunMeta) -> None:
+        """Ignore meta; this test only inspects save_run."""
+
+    def load_meta(self, run_id: str) -> store.RunMeta:
+        """A fresh run starts from zero counters."""
+        return store.RunMeta()
+
+    def load_memory(self, project: str) -> str:
+        """No memory in this test."""
+        return ""
+
+    def remember(self, note: str, project: str, run_id: str) -> str:
+        """Unused by this test."""
+        return ""
+
+
+def test_run_agent_persists_through_the_injected_store_tagged_by_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loop saves via the store it is handed, tagging each run with the project."""
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[make_tool_call("c1", "finish", '{"summary": "ok"}')]
+                )
+            ]
+        ),
+    )
+    recording = RecordingStore()
+
+    agent.run_agent(list(START), "run-store", None, recording)
+
+    assert recording.runs  # the run was persisted through the injected store
+    assert all(project == config.PROJECT for _run_id, project in recording.runs)
