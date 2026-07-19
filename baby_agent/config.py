@@ -28,6 +28,18 @@ SHELL_OPERATORS = {";", "|", "&", "&&", "||", ">", ">>", "<", "<<", "2>&1"}
 COMMAND_TIMEOUT_SECONDS = 30
 MAX_PARALLEL_TOOLS = 8
 
+# Shell sandbox.
+# - "docker" runs every run_shell command in a disposable container: WORKDIR is
+#   mounted at /workspace, nothing else on the host is visible, and none of the
+#   agent's environment (including the API key) crosses the boundary. Containment
+#   replaces the allowlist and approval gate, so full shell syntax is allowed.
+# - "off" runs commands on the host behind the allowlist and approval gate.
+SANDBOX = os.environ.get("AGENT_SANDBOX", "off")
+SANDBOX_IMAGE = os.environ.get("AGENT_SANDBOX_IMAGE", "python:3.13-slim")
+SANDBOX_NETWORK = os.environ.get("AGENT_SANDBOX_NETWORK", "none")
+SANDBOX_MEMORY = "512m"
+SANDBOX_CPUS = "1.0"
+
 MAX_ITERATIONS = 30
 TOKEN_BUDGET = 200000
 MAX_API_RETRIES = 5

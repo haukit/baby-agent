@@ -11,9 +11,30 @@ from typing import Any
 
 from openai.types.chat import ChatCompletionFunctionToolParam
 
-from baby_agent import config, tracing
+from baby_agent import config, sandbox, tracing
 from baby_agent.errors import ToolError
 from baby_agent.store import Store, get_store
+
+# The advertised contract of run_shell depends on where commands execute: the
+# sandbox allows full shell syntax with no allowlist, the host does neither.
+if config.SANDBOX == "docker":
+    _RUN_SHELL_DESCRIPTION = (
+        "Run a shell command inside an isolated Docker container with the working "
+        "directory mounted read-write at /workspace (the current directory). Full "
+        "shell syntax is available: pipes, redirection, &&, and any installed "
+        "program. Files outside the working directory are not visible."
+        + (" There is no network access." if config.SANDBOX_NETWORK == "none" else "")
+        + f" Times out after {config.COMMAND_TIMEOUT_SECONDS} seconds."
+    )
+else:
+    _RUN_SHELL_DESCRIPTION = (
+        f"Run a single command in the working directory. Shell features are not "
+        f"available: no pipes, redirection, globbing, ;, or &&. To save a command's "
+        f"output to a file, read it from this result and use write_file, or have "
+        f"the script write the file itself. "
+        f"Allowed commands: {', '.join(config.ALLOWED_COMMANDS)}. "
+        f"Times out after {config.COMMAND_TIMEOUT_SECONDS} seconds."
+    )
 
 TOOLS: list[ChatCompletionFunctionToolParam] = [
     {
@@ -77,7 +98,7 @@ TOOLS: list[ChatCompletionFunctionToolParam] = [
         "type": "function",
         "function": {
             "name": "run_shell",
-            "description": f"Run a single command in the working directory. Shell features are not available: no pipes, redirection, globbing, ;, or &&. To save a command's output to a file, read it from this result and use write_file, or have the script write the file itself. Allowed commands: {', '.join(config.ALLOWED_COMMANDS)}. Times out after {config.COMMAND_TIMEOUT_SECONDS} seconds.",
+            "description": _RUN_SHELL_DESCRIPTION,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -214,7 +235,24 @@ def approve(description: str) -> bool:
 
 
 def run_shell(command: str) -> str:
-    """Run one allowlisted command (no shell features) in the working directory."""
+    """Run one shell command, sandboxed in Docker when enabled, else locally gated."""
+    if not command.strip():
+        raise ToolError("Empty command.")
+
+    if config.SANDBOX == "docker":
+        result = sandbox.run(command)
+    else:
+        result = _run_local(command)
+
+    return (
+        f"exit code: {result.returncode}\n"
+        f"stdout: {result.stdout}\n"
+        f"stderr: {result.stderr}\n"
+    )
+
+
+def _run_local(command: str) -> subprocess.CompletedProcess[str]:
+    """Run one allowlisted command (no shell features) directly on the host."""
     try:
         args = shlex.split(command)
     except ValueError as e:
@@ -245,7 +283,7 @@ def run_shell(command: str) -> str:
         )
 
     try:
-        result = subprocess.run(
+        return subprocess.run(
             args,
             cwd=config.WORKDIR,
             capture_output=True,
@@ -256,12 +294,6 @@ def run_shell(command: str) -> str:
         raise ToolError(
             f"Command timed out after {config.COMMAND_TIMEOUT_SECONDS} seconds."
         ) from None
-
-    return (
-        f"exit code: {result.returncode}\n"
-        f"stdout: {result.stdout}\n"
-        f"stderr: {result.stderr}\n"
-    )
 
 
 # The active run's store and id, so the stateless remember tool can reach them.
