@@ -196,6 +196,20 @@ def test_main_writes_a_trace_file_opening_with_run_start(
     assert first["event"] == "run_start"
     assert first["task"] == "do the thing"
     assert first["resumed"] is False
+    # The run records its own configuration, so a trace is self-describing.
+    assert first["sandbox"] == "off"
+    assert first["store_backend"] == "file"
+
+
+def test_run_start_records_the_sandbox_mode_in_use(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """A sandboxed run is labelled as such, so runs can be compared after the fact."""
+    monkeypatch.setattr(config, "SANDBOX", "docker")
+
+    invoke(monkeypatch, "do the thing")
+
+    assert trace_events(config.RUNS_DIR)[0]["sandbox"] == "docker"
 
 
 def test_main_mirrors_events_into_sqlite_when_that_backend_is_active(

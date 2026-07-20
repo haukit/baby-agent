@@ -70,6 +70,10 @@ def main() -> None:
         model=config.MODEL,
         resumed=args.resume is not None,
         redirect=args.message,
+        # Record how the run was configured, so a trace explains its own behaviour
+        # rather than leaving it to be inferred from which commands succeeded.
+        sandbox=config.SANDBOX,
+        store_backend=config.STORE_BACKEND,
     )
 
     print(f"[run {run_id}]; trace: {trace_path.relative_to(config.WORKDIR)}")
