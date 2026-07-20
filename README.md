@@ -8,7 +8,7 @@ framework.
 The point of this project is understanding, not features.
 Every mechanism that production agent frameworks hide behind abstractions exists here in plain, readable form: the loop,
 the tools, the context management, the security boundaries, the persistence, and the observability.
-The whole core is a few hundred lines across nine small modules, covered by a 124-test suite.
+The whole core is a few hundred lines across ten small modules, covered by a 141-test suite.
 
 This README explains how the agent works end to end.
 The final section connects it to three studies of production frameworks in [docs/](docs/), which are written against the
@@ -211,6 +211,13 @@ Adding a new destination for telemetry means writing one class with a `handle(re
 in `cli.py`; no producer changes.
 `scripts/trace.py` pretty-prints a trace file; the dashboard renders the same events from the database.
 
+Each run records its own configuration on `run_start` (model, sandbox mode, store backend), so a trace explains
+its own behaviour rather than leaving it to be inferred.
+Every `llm_call` also carries `prefix_shas`, a cumulative digest of the transcript after each message.
+Because providers only discount a byte-identical prefix, `SqliteStore.prefix_stability(run_id)` turns that into a
+verdict per call, which makes the caching property measurable instead of assumed.
+See [docs/querying.md](docs/querying.md) for how to interrogate any of this with SQL.
+
 ### Persistence and the Store
 
 All durable state flows through the `Store` protocol in `store.py`: transcripts, run metadata, trace events, and memory.
@@ -263,7 +270,7 @@ Behavioral constants (iteration cap, token budget, compaction threshold, timeout
 
 ```bash
 uv sync                      # core + dev dependencies
-uv run pytest                # 124 tests; docker integration tests skip without a daemon
+uv run pytest                # 141 tests; docker integration tests skip without a daemon
 uv run ruff check baby_agent tests && uv run ruff format --check baby_agent tests
 uv run pyright baby_agent tests
 ```
@@ -272,9 +279,26 @@ The tests use no network and no real API: the OpenAI client is replaced by a `Sc
 responses, tracing is captured by in-memory sinks, and all file-backed state is pointed at temp directories by an
 autouse fixture.
 
+## Known issues and things to improve
+
+Open items, roughly in order of how much they matter.
+
+**Prompt caching never engages.**
+Runs report `cached_tokens: 0` on every call, including calls whose prompts exceed the roughly 1024-token minimum and
+whose prefixes are provably byte-identical to the call before (`prefix_stability` returns True throughout).
+Implication: runs cost more than the design anticipates because savings from the caching never materializes.
+The likely cause is that `gpt-5-nano` does not serve cached prefixes.
+The decisive test is a longer transcript on a model known to cache, comparing `cached_tokens` there.
+
+**Redirected output causes redundant re-runs.**
+When a shell command redirects its output to a file, the tool result is `exit code: 0` with an empty stdout, which gives
+the model no positive evidence anything happened, so it re-runs the identical command before verifying with
+`read_file`.
+
 ## Reading the framework studies
 
-[docs/](docs/) contains three deep studies of production agent frameworks, each written against the vocabulary of this
+[docs/](docs/) also contains a guide to [querying the run database](docs/querying.md), and three deep studies of
+production agent frameworks, each written against the vocabulary of this
 README so the comparisons stay concrete: [smolagents](docs/smolagents.md), [agno](docs/agno.md),
 and [crewai](docs/crewai.md).
 
