@@ -9,6 +9,12 @@ wheels/
 # Virtual environments
 .venv
 
+# Test and coverage artefacts
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
 # Project
 .agent-runs/
 
