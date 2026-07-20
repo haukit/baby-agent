@@ -1,0 +1,24 @@
+version: 2
+
+updates:
+  # Python dependencies, read from pyproject.toml and uv.lock.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for all routine bumps; majors still arrive separately so a
+      # breaking change is never buried in a batch.
+      routine:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # The actions pinned in .github/workflows, which otherwise silently rot.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
