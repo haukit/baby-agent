@@ -1,5 +1,7 @@
 """The agent loop: every way a run can terminate, and the transcript it leaves."""
 
+from typing import cast
+
 import pytest
 from helpers import (
     ScriptedClient,
@@ -345,3 +347,56 @@ def test_run_agent_persists_through_the_injected_store_tagged_by_project(
 
     assert recording.runs  # the run was persisted through the injected store
     assert all(project == config.PROJECT for _run_id, project in recording.runs)
+
+
+def test_the_transcript_prefix_stays_byte_stable_across_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each call re-sends the previous transcript unchanged, so caching can pay out."""
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[make_tool_call("c1", "run_shell", '{"command": "ls"}')]
+                ),
+                make_message(
+                    tool_calls=[
+                        make_tool_call(
+                            "c2", "write_file", '{"path": "a", "content": "x"}'
+                        )
+                    ]
+                ),
+                make_message(
+                    tool_calls=[make_tool_call("c3", "run_shell", '{"command": "ls"}')]
+                ),
+                make_message(
+                    tool_calls=[make_tool_call("c4", "finish", '{"summary": "done"}')]
+                ),
+            ]
+        ),
+    )
+    seen: list[dict[str, object]] = []
+
+    class Capture:
+        """Collect every emitted event for inspection."""
+
+        def handle(self, record: dict[str, object]) -> None:
+            """Remember one event."""
+            seen.append(record)
+
+    monkeypatch.setattr(tracing, "recorder", tracing.Recorder([Capture()]))
+
+    agent.run_agent(list(START), "run-stable")
+
+    calls = [e for e in seen if e["event"] == "llm_call"]
+    assert len(calls) == 4  # the property is only meaningful across several calls
+
+    previous: list[str] = []
+    for index, call in enumerate(calls, start=1):
+        shas = cast(list[str], call["prefix_shas"])
+        assert shas[: len(previous)] == previous, (
+            f"call {index} changed the transcript prefix, which would void prompt caching"
+        )
+        assert len(shas) > len(previous)  # and the transcript only ever grew
+        previous = shas

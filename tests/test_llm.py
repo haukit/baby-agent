@@ -141,3 +141,32 @@ def test_to_assistant_param_keeps_plain_text() -> None:
     param = cast(dict[str, Any], llm.to_assistant_param(message))  # type: ignore[arg-type]
     assert param["content"] == "hello"
     assert "tool_calls" not in param
+
+
+def test_prefix_shas_are_cumulative_over_the_transcript() -> None:
+    """Each digest covers the transcript up to and including that message."""
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": "reply"},
+    ]
+
+    digests = llm.prefix_shas(messages)  # type: ignore[arg-type]
+
+    assert len(digests) == 3
+    # Appending cannot disturb the digests already computed for earlier messages.
+    assert llm.prefix_shas(messages[:2])[:2] == digests[:2]  # type: ignore[arg-type]
+
+
+def test_changing_an_early_message_changes_every_later_digest() -> None:
+    """A mutated prefix is detectable, which is the point of emitting these."""
+    original = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "task"},
+    ]
+    tampered = [
+        {"role": "system", "content": "sys EDITED"},
+        {"role": "user", "content": "task"},
+    ]
+
+    assert llm.prefix_shas(original)[-1] != llm.prefix_shas(tampered)[-1]  # type: ignore[arg-type]

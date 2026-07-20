@@ -213,3 +213,45 @@ def test_run_events_returns_parsed_payloads_in_order(tmp_path: Path) -> None:
 
     assert [e["event"] for e in events] == ["run_start", "llm_call"]
     assert events[1]["data"]["cost_usd"] == 0.01
+
+
+def test_prefix_stability_reports_a_stable_run(tmp_path: Path) -> None:
+    """Growing digests that agree at shared depth are reported as a stable prefix."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    for shas, cached in [
+        (["a", "b"], 0),
+        (["a", "b", "c"], 128),
+        (["a", "b", "c", "d"], 256),
+    ]:
+        s.save_event(
+            "r1",
+            "/proj",
+            {"event": "llm_call", "prefix_shas": shas, "cached_tokens": cached},
+        )
+
+    report = s.prefix_stability("r1")
+
+    assert [r["prefix_stable"] for r in report] == [None, True, True]
+    assert [r["messages"] for r in report] == [2, 3, 4]
+    assert report[2]["cached_tokens"] == 256
+
+
+def test_prefix_stability_catches_a_mutated_transcript(tmp_path: Path) -> None:
+    """A rewritten earlier message diverges the cumulative digests and is flagged."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_event("r1", "/proj", {"event": "llm_call", "prefix_shas": ["a", "b"]})
+    # Message 0 was mutated, so every digest from that point differs.
+    s.save_event("r1", "/proj", {"event": "llm_call", "prefix_shas": ["Z", "Y", "X"]})
+
+    report = s.prefix_stability("r1")
+
+    assert [r["prefix_stable"] for r in report] == [None, False]
+
+
+def test_prefix_stability_is_unknown_for_untraced_calls(tmp_path: Path) -> None:
+    """Calls recorded before prefix_shas existed report None rather than failing."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    s.save_event("r1", "/proj", {"event": "llm_call", "prompt_tokens": 100})
+    s.save_event("r1", "/proj", {"event": "llm_call", "prompt_tokens": 200})
+
+    assert [r["prefix_stable"] for r in s.prefix_stability("r1")] == [None, None]

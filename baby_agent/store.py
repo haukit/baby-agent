@@ -298,6 +298,47 @@ class SqliteStore:
         ).fetchall()
         return [dict(zip(columns, row)) for row in rows]
 
+    def prefix_stability(self, run_id: str) -> list[dict[str, Any]]:
+        """Per model call, whether its transcript prefix survived from the call before.
+
+        Providers only discount a byte-identical prefix, so an unstable result
+        explains a zero cache hit rate that would otherwise look like a provider
+        problem. `prefix_stable` is None for the first call, which has nothing to
+        compare against, and for calls traced before prefix_shas was emitted.
+        """
+        rows = self._conn.execute(
+            "SELECT data_json FROM events "
+            "WHERE run_id = ? AND event = 'llm_call' ORDER BY id",
+            (run_id,),
+        ).fetchall()
+
+        report: list[dict[str, Any]] = []
+        previous: list[str] = []
+        for index, (data_json,) in enumerate(rows, start=1):
+            call = json.loads(data_json or "{}")
+            shas = call.get("prefix_shas") or []
+
+            stable = None
+            if previous and shas:
+                # The earlier transcript must reappear unchanged at the same depth.
+                stable = (
+                    len(shas) >= len(previous)
+                    and shas[len(previous) - 1] == previous[-1]
+                )
+
+            report.append(
+                {
+                    "call": index,
+                    "messages": len(shas),
+                    "prompt_tokens": call.get("prompt_tokens"),
+                    "cached_tokens": call.get("cached_tokens"),
+                    "prefix_stable": stable,
+                }
+            )
+            previous = shas or previous
+
+        return report
+
     def run_events(self, run_id: str) -> list[dict[str, Any]]:
         """Every event for a run, oldest first, with its JSON payload parsed."""
         rows = self._conn.execute(

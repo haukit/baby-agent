@@ -1,5 +1,7 @@
 """The LLM boundary: retrying calls, cost accounting, response-to-request bridging."""
 
+import hashlib
+import json
 import random
 import time
 from typing import Any
@@ -9,9 +11,27 @@ from openai.types.chat import (
     ChatCompletion,
     ChatCompletionAssistantMessageParam,
     ChatCompletionMessage,
+    ChatCompletionMessageParam,
 )
 
 from baby_agent import config, tracing
+
+
+def prefix_shas(messages: list[ChatCompletionMessageParam]) -> list[str]:
+    """Cumulative digest of the transcript after each message.
+
+    Element i covers messages[0:i+1], so one call's transcript is byte-identical
+    to the head of a later one exactly when their digests match at that index.
+    Providers only discount a byte-identical prefix, so emitting these makes the
+    caching property measurable instead of assumed.
+    """
+    digests: list[str] = []
+    running = hashlib.sha256()
+    for message in messages:
+        running.update(json.dumps(message, separators=(",", ":")).encode())
+        digests.append(running.hexdigest()[:12])
+
+    return digests
 
 
 def to_assistant_param(
@@ -94,6 +114,7 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
             completion_tokens=usage.completion_tokens if usage else None,
             cost_usd=round(cost, 6),
             finish_reason=resp.choices[0].finish_reason,
+            prefix_shas=prefix_shas(kwargs.get("messages", [])),
         )
         return resp
 
