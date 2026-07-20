@@ -11,3 +11,6 @@ wheels/
 
 # Project
 .agent-runs/
+
+# Editor
+.idea
