@@ -15,9 +15,16 @@ from baby_agent import config, sandbox, tracing
 from baby_agent.errors import ToolError
 from baby_agent.store import Store, get_store
 
-# The advertised contract of run_shell depends on where commands execute: the
-# sandbox allows full shell syntax with no allowlist, the host does neither.
-if config.SANDBOX == "docker":
+# The advertised contract of run_shell depends on where commands execute: both
+# contained modes allow full shell syntax with no allowlist.
+if config.SANDBOX == "contained":
+    _RUN_SHELL_DESCRIPTION = (
+        "Run a shell command in the working directory. Full shell syntax is "
+        "available: pipes, redirection, &&, and any installed program. Commands "
+        "run in a disposable container, so system-wide changes are in scope and "
+        f"will be discarded afterwards. Times out after {config.COMMAND_TIMEOUT_SECONDS} seconds."
+    )
+elif config.SANDBOX == "docker":
     _RUN_SHELL_DESCRIPTION = (
         "Run a shell command inside an isolated Docker container with the working "
         "directory mounted read-write at /workspace (the current directory). Full "
@@ -241,6 +248,8 @@ def run_shell(command: str) -> str:
 
     if config.SANDBOX == "docker":
         result = sandbox.run(command)
+    elif config.SANDBOX == "contained":
+        result = _run_contained(command)
     else:
         result = _run_local(command)
 
@@ -249,6 +258,23 @@ def run_shell(command: str) -> str:
         f"stdout: {result.stdout}\n"
         f"stderr: {result.stderr}\n"
     )
+
+
+def _run_contained(command: str) -> subprocess.CompletedProcess[str]:
+    """Run one command with full shell syntax, trusting an externally-owned container."""
+    try:
+        return subprocess.run(
+            command,
+            shell=True,
+            cwd=config.WORKDIR,
+            capture_output=True,
+            text=True,
+            timeout=config.COMMAND_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise ToolError(
+            f"Command timed out after {config.COMMAND_TIMEOUT_SECONDS} seconds."
+        ) from None
 
 
 def _run_local(command: str) -> subprocess.CompletedProcess[str]:

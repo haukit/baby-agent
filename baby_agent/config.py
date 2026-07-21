@@ -33,8 +33,16 @@ MAX_PARALLEL_TOOLS = 8
 #   mounted at /workspace, nothing else on the host is visible, and none of the
 #   agent's environment (including the API key) crosses the boundary. Containment
 #   replaces the allowlist and approval gate, so full shell syntax is allowed.
+# - "contained" runs commands directly, with full shell syntax and no allowlist,
+#   for when this process is already inside a disposable container (e.g., in a
+#   benchmark harness).
 # - "off" runs commands on the host behind the allowlist and approval gate.
-SANDBOX = os.environ.get("AGENT_SANDBOX", "off")
+SANDBOX_MODES = ("off", "docker", "contained")
+SANDBOX = os.environ.get("AGENT_SANDBOX") or "off"
+if SANDBOX not in SANDBOX_MODES:
+    raise ValueError(
+        f"AGENT_SANDBOX={SANDBOX_MODES!r} is not one of {', '.join(SANDBOX_MODES)}"
+    )
 SANDBOX_IMAGE = os.environ.get("AGENT_SANDBOX_IMAGE", "python:3.13-slim")
 SANDBOX_NETWORK = os.environ.get("AGENT_SANDBOX_NETWORK", "none")
 SANDBOX_MEMORY = "512m"
