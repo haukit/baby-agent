@@ -10,6 +10,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+bench = [
+    "harbor>=0.20.0",
+]
 dashboard = [
     "pandas>=3.0.3",
     "streamlit>=1.59.2",

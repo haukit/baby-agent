@@ -23,7 +23,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --group bench
 
       - name: Lint
         run: uv run ruff check .
@@ -32,7 +32,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Type check
-        run: uv run pyright baby_agent tests
+        run: uv run pyright baby_agent bench tests
 
       - name: Test
         run: uv run pytest -q
