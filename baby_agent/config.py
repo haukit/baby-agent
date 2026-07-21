@@ -3,14 +3,48 @@ from pathlib import Path
 
 import platformdirs
 
+
+def _int_from_env(name: str, default: int) -> int:
+    """Read an integer setting from the environment; blank means unset."""
+    return int(os.environ.get(name) or default)
+
+
+# --- Model and pricing ---
+
 MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-nano")
 SUMMARY_MODEL = os.environ.get("OPENAI_SUMMARY_MODEL", MODEL)
+
+# USD per 1M tokens: (input, cached_input, output). Prices as of 16/07/2026
+PRICING = {
+    "gpt-5-nano": (0.05, 0.005, 0.40),
+    "gpt-5-mini": (0.25, 0.025, 2.00),
+    "gpt-5": (1.25, 0.125, 10.00),
+}
+
+# --- Working directory ---
+
+WORKDIR = Path.cwd()
+PROJECT = str(WORKDIR)
+RUNS_DIR = WORKDIR / ".agent-runs"
+MEMORY_FILE = WORKDIR / ".agent-memory.md"
+
+# --- Loop limits ---
+
+MAX_ITERATIONS = _int_from_env("AGENT_MAX_ITERATIONS", 30)
+TOKEN_BUDGET = _int_from_env("AGENT_TOKEN_BUDGET", 200000)
+COMMAND_TIMEOUT_SECONDS = _int_from_env("AGENT_COMMAND_TIMEOUT_SECONDS", 30)
+MAX_API_RETRIES = 5
+FINISH_TOOL_CHOICE = {"type": "function", "function": {"name": "finish"}}
+
+# --- Context management ---
 
 COMPACT_AT_PROMPT_TOKENS = 20000
 KEEP_RECENT_MESSAGES = 8
 MAX_TOOL_RESULT_CHARS = 8000
 
-WORKDIR = Path.cwd()
+# --- Tool execution ---
+
+MAX_PARALLEL_TOOLS = 8
 ALLOWED_COMMANDS = (
     "ls",
     "cat",
@@ -26,12 +60,7 @@ ALLOWED_COMMANDS = (
 APPROVAL_REQUIRED = ("python3", "uv")
 SHELL_OPERATORS = {";", "|", "&", "&&", "||", ">", ">>", "<", "<<", "2>&1"}
 
-# AGENT_COMMAND_TIMEOUT lets us increase the timeout for contained benchmark runs,
-# since a single step may install packages or build a project.
-COMMAND_TIMEOUT_SECONDS = int(os.environ.get("AGENT_COMMAND_TIMEOUT_SECONDS") or 30)
-MAX_PARALLEL_TOOLS = 8
-
-# Shell sandbox.
+# --- Sandbox ---
 # - "docker" runs every run_shell command in a disposable container: WORKDIR is
 #   mounted at /workspace, nothing else on the host is visible, and none of the
 #   agent's environment (including the API key) crosses the boundary. Containment
@@ -40,6 +69,7 @@ MAX_PARALLEL_TOOLS = 8
 #   for when this process is already inside a disposable container (e.g., in a
 #   benchmark harness).
 # - "off" runs commands on the host behind the allowlist and approval gate.
+
 SANDBOX_MODES = ("off", "docker", "contained")
 SANDBOX = os.environ.get("AGENT_SANDBOX") or "off"
 if SANDBOX not in SANDBOX_MODES:
@@ -51,30 +81,20 @@ SANDBOX_NETWORK = os.environ.get("AGENT_SANDBOX_NETWORK", "none")
 SANDBOX_MEMORY = "512m"
 SANDBOX_CPUS = "1.0"
 
-# AGENT_MAX_ITERATIONS for benchmark tasks
-MAX_ITERATIONS = int(os.environ.get("AGENT_MAX_ITERATIONS") or 30)
-# AGENT_TOKEN_BUDGET can be used to lower the per-invocation budget for benchmark runs
-# where a task that wanders should be cut off much earlier than the (interactive) default.
-TOKEN_BUDGET = int(os.environ.get("AGENT_TOKEN_BUDGET") or 200000)
-MAX_API_RETRIES = 5
-RUNS_DIR = WORKDIR / ".agent-runs"
-FINISH_TOOL_CHOICE = {"type": "function", "function": {"name": "finish"}}
-
-MEMORY_FILE = WORKDIR / ".agent-memory.md"
-
-# Persistence.
-# - "sqlite" keeps every run in one central DB (shared across projects).
+# --- Persistence ---
+# - "sqlite" keeps every run in one central DB (shared across projects), whose
+#   location AGENT_DB_PATH redirects so benchmark and eval runs stay out of
+#   personal history while staying queryable with the same store methods.
 # - "file" keeps per-workdir JSON under RUNS_DIR.
 # Each run is tagged with its PROJECT.
+
 STORE_BACKEND = os.environ.get("AGENT_STORE", "sqlite")
-# AGENT_DB_PATH redirects the central DB, so benchmark and eval runs
-# stay out of personal history while remaining queryable with the same
-# store methods
 DB_PATH = Path(
     os.environ.get("AGENT_DB_PATH")
     or Path(platformdirs.user_data_dir("baby-agent")) / "agent.db"
 )
-PROJECT = str(WORKDIR)
+
+# --- Prompts ---
 
 SYSTEM_PROMPT = f"""\
 You are a coding agent working in {WORKDIR}.
@@ -98,12 +118,3 @@ modified, commands run and their key results, decisions made, and what remains
 to be done. Be specific about paths and names; the agent will rely on this
 summary instead of the original messages.\
 """
-
-# USD per 1M tokens: (input, cached_input, output). Cached input is much cheaper,
-# which is the whole reason to keep the transcript prefix byte-stable.
-# Prices as of 16/07/2026
-PRICING = {
-    "gpt-5-nano": (0.05, 0.005, 0.40),
-    "gpt-5-mini": (0.25, 0.025, 2.00),
-    "gpt-5": (1.25, 0.125, 10.00),
-}
