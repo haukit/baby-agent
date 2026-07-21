@@ -25,7 +25,7 @@ PRICING = {
 
 WORKDIR = Path.cwd()
 PROJECT = str(WORKDIR)
-RUNS_DIR = WORKDIR / ".agent-runs"
+RUNS_DIR = Path(os.environ.get("AGENT_RUNS_DIR") or WORKDIR / ".agent-runs")
 MEMORY_FILE = WORKDIR / ".agent-memory.md"
 
 # --- Loop limits ---
