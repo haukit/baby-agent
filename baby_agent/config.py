@@ -41,7 +41,9 @@ SANDBOX_MEMORY = "512m"
 SANDBOX_CPUS = "1.0"
 
 MAX_ITERATIONS = 30
-TOKEN_BUDGET = 200000
+# AGENT_TOKEN_BUDGET can be used to lower the per-invocation budget for benchmark runs
+# where a task that wanders should be cut off much earlier than the (interactive) default.
+TOKEN_BUDGET = int(os.environ.get("AGENT_TOKEN_BUDGET") or 200000)
 MAX_API_RETRIES = 5
 RUNS_DIR = WORKDIR / ".agent-runs"
 FINISH_TOOL_CHOICE = {"type": "function", "function": {"name": "finish"}}
