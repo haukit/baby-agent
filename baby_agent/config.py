@@ -53,7 +53,13 @@ MEMORY_FILE = WORKDIR / ".agent-memory.md"
 # - "file" keeps per-workdir JSON under RUNS_DIR.
 # Each run is tagged with its PROJECT.
 STORE_BACKEND = os.environ.get("AGENT_STORE", "sqlite")
-DB_PATH = Path(platformdirs.user_data_dir("baby-agent")) / "agent.db"
+# AGENT_DB_PATH redirects the central DB, so benchmark and eval runs
+# stay out of personal history while remaining queryable with the same
+# store methods
+DB_PATH = Path(
+    os.environ.get("AGENT_DB_PATH")
+    or Path(platformdirs.user_data_dir("baby-agent")) / "agent.db"
+)
 PROJECT = str(WORKDIR)
 
 SYSTEM_PROMPT = f"""\
