@@ -186,6 +186,18 @@ def test_main_exits_when_the_api_key_is_missing(
     assert ran == []
 
 
+def test_main_survives_a_trace_directory_outside_the_workdir(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """Printing the trace path must not assume it sits inside the workdir."""
+    outside = cli_env.parent / "harbor-logs"
+    monkeypatch.setattr(config, "RUNS_DIR", outside)
+
+    invoke(monkeypatch, "do the thing")
+
+    assert trace_events(outside)[0]["event"] == "run_start"
+
+
 def test_main_writes_a_trace_file_opening_with_run_start(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:

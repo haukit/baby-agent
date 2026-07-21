@@ -76,7 +76,12 @@ def main() -> None:
         store_backend=config.STORE_BACKEND,
     )
 
-    print(f"[run {run_id}]; trace: {trace_path.relative_to(config.WORKDIR)}")
+    shown = (
+        trace_path.relative_to(config.WORKDIR)
+        if trace_path.is_relative_to(config.WORKDIR)
+        else trace_path
+    )
+    print(f"[run {run_id}]; trace: {shown}")
 
     try:
         print(f"\n{agent.run_agent(messages, run_id, meta, active_store)}")
