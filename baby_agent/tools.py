@@ -170,9 +170,9 @@ TOOLS: list[ChatCompletionFunctionToolParam] = [
 
 
 def resolve_path(path: str) -> Path:
-    """Resolve a path inside WORKDIR, rejecting anything that escapes it."""
+    """Resolve a path inside WORKDIR unless a container is the boundary."""
     resolved = (config.WORKDIR / path).resolve()
-    if not resolved.is_relative_to(config.WORKDIR):
+    if config.SANDBOX != "contained" and not resolved.is_relative_to(config.WORKDIR):
         raise ToolError(
             f"{path!r} is outside the working directory. "
             f"Use a path relative to {config.WORKDIR}."

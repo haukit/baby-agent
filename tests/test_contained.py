@@ -119,3 +119,48 @@ def test_an_unknown_sandbox_mode_fails_fast(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert proc.returncode != 0
     assert "AGENT_SANDBOX" in proc.stderr
+
+
+def test_the_file_tools_reach_outside_the_working_directory(tmp_path: Path) -> None:
+    """Tasks legitimately edit system paths, which run_shell can already write."""
+    outside = tmp_path.parent / "outside.conf"
+
+    tools.write_file(str(outside), "listen 8080;\n")
+
+    assert "listen 8080;" in tools.read_file(str(outside))
+
+
+def test_editing_a_file_outside_the_working_directory(tmp_path: Path) -> None:
+    """edit_file has to reach the same paths write_file does."""
+    outside = tmp_path.parent / "editable.conf"
+    outside.write_text("listen 80;\n")
+
+    tools.edit_file(str(outside), "80", "8080")
+
+    assert outside.read_text() == "listen 8080;\n"
+
+
+def test_relative_paths_still_resolve_inside_the_working_directory() -> None:
+    """Relaxing the jail must not change where an ordinary relative path lands."""
+    assert tools.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
+
+
+@pytest.mark.parametrize("mode", ["off", "docker"])
+def test_other_modes_keep_the_jail(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Host and per-command sandbox still apply the path jail."""
+    monkeypatch.setattr(config, "SANDBOX", mode)
+
+    with pytest.raises(ToolError, match="outside the working directory"):
+        tools.resolve_path("/etc/passwd")
+
+
+@pytest.mark.parametrize("mode", ["off", "docker"])
+def test_other_modes_keep_rejecting_symlink_escapes(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Path jail should hold for symlinks."""
+    monkeypatch.setattr(config, "SANDBOX", mode)
+    (tmp_path / "link").symlink_to(tmp_path.parent)
+
+    with pytest.raises(ToolError, match="outside the working directory"):
+        tools.resolve_path("link/secret.txt")
