@@ -86,3 +86,66 @@ def test_a_malformed_token_budget_fails_fast(monkeypatch: pytest.MonkeyPatch) ->
 
     with pytest.raises(ValueError):
         reimport_config()
+
+
+LOOP_LIMITS = [
+    ("AGENT_COMMAND_TIMEOUT_SECONDS", "COMMAND_TIMEOUT_SECONDS", 30, 900),
+    ("AGENT_MAX_ITERATIONS", "MAX_ITERATIONS", 30, 60),
+]
+
+
+@pytest.mark.parametrize(("variable", "attribute", "default", "override"), LOOP_LIMITS)
+def test_a_loop_limit_defaults_to_the_interactive_value(
+    variable: str,
+    attribute: str,
+    default: str,
+    override: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Without the override the limits should stay at their interactive run defaults."""
+    monkeypatch.delenv(variable, raising=False)
+
+    assert getattr(reimport_config(), attribute) == default
+
+
+@pytest.mark.parametrize(("variable", "attribute", "default", "override"), LOOP_LIMITS)
+def test_a_loop_limit_can_be_raised_for_benchmark_runs(
+    variable: str,
+    attribute: str,
+    default: int,
+    override: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Benchmark tasks build projects and run long, so the overrides must land."""
+    monkeypatch.setenv(variable, str(override))
+
+    assert getattr(reimport_config(), attribute) == override
+
+
+@pytest.mark.parametrize(("variable", "attribute", "default", "override"), LOOP_LIMITS)
+def test_a_blank_loop_limit_falls_back_to_the_default(
+    variable: str,
+    attribute: str,
+    default: int,
+    override: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty override is treated as unset rather than as a zero limit."""
+    monkeypatch.setenv(variable, "")
+
+    assert getattr(reimport_config(), attribute) == default
+
+
+@pytest.mark.parametrize(("variable", "attribute", "default", "override"), LOOP_LIMITS)
+def test_a_malformed_loop_limit_fails_fast(
+    variable: str,
+    attribute: str,
+    default: int,
+    override: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typo raises at import instead of silently running on the wrong limit."""
+    monkeypatch.setenv(variable, "plenty")
+
+    with pytest.raises(ValueError):
+        reimport_config()

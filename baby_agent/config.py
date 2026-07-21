@@ -25,7 +25,10 @@ ALLOWED_COMMANDS = (
 )
 APPROVAL_REQUIRED = ("python3", "uv")
 SHELL_OPERATORS = {";", "|", "&", "&&", "||", ">", ">>", "<", "<<", "2>&1"}
-COMMAND_TIMEOUT_SECONDS = 30
+
+# AGENT_COMMAND_TIMEOUT lets us increase the timeout for contained benchmark runs,
+# since a single step may install packages or build a project.
+COMMAND_TIMEOUT_SECONDS = int(os.environ.get("AGENT_COMMAND_TIMEOUT_SECONDS") or 30)
 MAX_PARALLEL_TOOLS = 8
 
 # Shell sandbox.
@@ -48,7 +51,8 @@ SANDBOX_NETWORK = os.environ.get("AGENT_SANDBOX_NETWORK", "none")
 SANDBOX_MEMORY = "512m"
 SANDBOX_CPUS = "1.0"
 
-MAX_ITERATIONS = 30
+# AGENT_MAX_ITERATIONS for benchmark tasks
+MAX_ITERATIONS = int(os.environ.get("AGENT_MAX_ITERATIONS") or 30)
 # AGENT_TOKEN_BUDGET can be used to lower the per-invocation budget for benchmark runs
 # where a task that wanders should be cut off much earlier than the (interactive) default.
 TOKEN_BUDGET = int(os.environ.get("AGENT_TOKEN_BUDGET") or 200000)
