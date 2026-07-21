@@ -17,6 +17,7 @@ coverage.xml
 
 # Project
 .agent-runs/
+jobs/
 
 # Editor
 .idea
