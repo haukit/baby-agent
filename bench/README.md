@@ -137,6 +137,38 @@ uv run python bench/compare.py \
 
 ## Results
 
+Run on Apple Silicon under amd64 emulation.
+
+Solved counts per task (passes out of 3 trials):
+
+| Task                    | baby-agent | mini-swe-agent | terminus-2 |
+|-------------------------|------------|----------------|------------|
+| fix-git                 | 2/3        | 1/3            | 0/3        |
+| kv-store-grpc           | 0/3        | 0/3            | 0/3        |
+| log-summary-date-ranges | 0/3        | 1/3            | 0/3        |
+| merge-diff-arc-agi-task | 0/3        | 0/3            | 0/3        |
+| nginx-request-logging   | 1/3        | 0/3            | 0/3        |
+| openssl-selfsigned-cert | 1/3        | 2/3            | 3/3        |
+| raman-fitting           | 0/3        | 0/3            | 0/3        |
+| regex-log               | 0/3        | 2/3            | 1/3        |
+
+Totals:
+
+| Agent          | Solved | Cost    | Input tokens | Cached | Output tokens | Agent time | Timeouts |
+|----------------|--------|---------|--------------|--------|---------------|------------|----------|
+| baby-agent     | 4/24   | $0.2187 | 1,239,072    | 75.6%  | 497,342       | 4530s      | 0        |
+| mini-swe-agent | 6/24   | $0.3455 | 3,906,702    | 84.8%  | 788,136       | 6958s      | 3        |
+| terminus-2     | 4/24   | $0.6347 | 7,959,080    | 89.1%  | 1,389,567     | 13271s     | 11       |
+
+Most common failures:
+
+- `AgentTimeoutError`, where the agent exceeded its time budget (mini 3, terminus 11)
+- Completed runs that failed the tests. This comprises 19/20 of baby-agent's failures: the `finish` tool was called
+  while the work was still wrong.
+
+The low pass rates across all three harnesses may suggest that `gpt-5-nano` is not capable enough for most of these
+tasks.
+
 ## Notes
 
 The baby-agent wheel is built from the current working tree rather than only from committed Git contents. This allows
