@@ -16,7 +16,7 @@ htmlcov/
 coverage.xml
 
 # Project
-.agent-runs/
+.agent-sessions/
 jobs/
 
 # Editor
