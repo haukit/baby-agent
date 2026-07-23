@@ -1,4 +1,4 @@
-"""Durable state for session transcripts, metadata, and memory."""
+"""Durable state for sessions, their metadata, trace events, and memory."""
 
 import json
 import sqlite3
@@ -23,13 +23,19 @@ class SessionMeta:
 
 
 class Store(Protocol):
-    """Persistence for a session's transcript, its lifetime counters, and memory."""
+    """Persistence for a session's entry log, its lifetime counters, and memory."""
 
     def save_run(
         self, session_id: str, project: str, messages: list[ChatCompletionMessageParam]
     ) -> None: ...
 
     def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]: ...
+
+    def append_entry(
+        self, session_id: str, project: str, entry: dict[str, Any]
+    ) -> None: ...
+
+    def load_entries(self, session_id: str) -> list[dict[str, Any]]: ...
 
     def save_meta(self, session_id: str, meta: SessionMeta) -> None: ...
 
@@ -58,6 +64,22 @@ class FileStore:
         (config.SESSIONS_DIR / f"{session_id}.json").write_text(
             json.dumps(messages, indent=2)
         )
+
+    def append_entry(
+        self, session_id: str, project: str, entry: dict[str, Any]
+    ) -> None:
+        """Append one session entry to its log (project is implicit in the path)."""
+        config.SESSIONS_DIR.mkdir(exist_ok=True)
+        with (config.SESSIONS_DIR / f"{session_id}.entries.jsonl").open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def load_entries(self, session_id: str) -> list[dict[str, Any]]:
+        """Replay a session's entry log, raising LookupError if there is none."""
+        path = config.SESSIONS_DIR / f"{session_id}.entries.jsonl"
+        if not path.is_file():
+            raise LookupError(session_id)
+
+        return [json.loads(line) for line in path.read_text().splitlines() if line]
 
     def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]:
         """Load a saved transcript, raising LookupError if there is none."""
@@ -116,6 +138,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     iterations      INTEGER DEFAULT 0,
     transcript_json TEXT
 );
+CREATE TABLE IF NOT EXISTS entries (
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id      TEXT,
+    entry_id        TEXT,
+    parent_id       TEXT,
+    type            TEXT,
+    data_json       TEXT  
+);
+CREATE INDEX IF NOT EXISTS idx_entries ON entries(session_id);
 CREATE TABLE IF NOT EXISTS events (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id    TEXT,
@@ -176,8 +207,63 @@ class SqliteStore:
             raise LookupError(session_id)
         return json.loads(row[0])
 
+    def append_entry(
+        self, session_id: str, project: str, entry: dict[str, Any]
+    ) -> None:
+        """Append one session entry, registering the session and its task on the way."""
+        data = entry.get("data") or {}
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO sessions (session_id, project) VALUES (?, ?)"
+                "ON CONFLICT(session_id) DO UPDATE SET project=excluded.project",
+                (session_id, project),
+            )
+
+            if entry.get("type") == "message" and data.get("role") == "user":
+                # The first user message is the task; later ones never overwrite it.
+                self._conn.execute(
+                    "UPDATE sessions SET task = ? "
+                    "WHERE session_id = ? AND (task IS NULL OR task = ' ')",
+                    (str(data.get("content", ""))[:500], session_id),
+                )
+
+            self._conn.execute(
+                "INSERT INTO entries (session_id, entry_id, parent_id, type, data_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    entry["id"],
+                    entry["parent_id"],
+                    entry["type"],
+                    json.dumps(data),
+                ),
+            )
+
+            self._conn.commit()
+
+    def load_entries(self, session_id: str) -> list[dict[str, Any]]:
+        """Replay a session's entry log oldest-to-newest, raising LookupError if empty."""
+        rows = self._conn.execute(
+            "SELECT entry_id, parent_id, type, data_json FROM entries "
+            "WHERE session_id = ? ORDER BY seq",
+            (session_id,),
+        ).fetchall()
+
+        if not rows:
+            raise LookupError(session_id)
+
+        return [
+            {
+                "id": entry_id,
+                "parent_id": parent_id,
+                "type": entry_type,
+                "data": json.loads(data_json),
+            }
+            for entry_id, parent_id, entry_type, data_json in rows
+        ]
+
     def save_meta(self, session_id: str, meta: SessionMeta) -> None:
-        """Upsert the session's counters, leaving its transcript untouched."""
+        """Upsert the session's counters, leaving its entries untouched."""
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions (session_id, cost_usd, tokens, iterations) "
@@ -304,7 +390,7 @@ class SqliteStore:
         return [dict(zip(columns, row)) for row in rows]
 
     def prefix_stability(self, session_id: str) -> list[dict[str, Any]]:
-        """Per model call, whether its transcript prefix survived from the call before.
+        """Per model call, whether its context prefix survived from the call before.
 
         Providers only discount a byte-identical prefix, so an unstable result
         explains a zero cache hit rate that would otherwise look like a provider

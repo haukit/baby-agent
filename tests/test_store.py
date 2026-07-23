@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openai.types.chat import ChatCompletionMessageParam
@@ -23,7 +24,79 @@ def make_store(name: str, tmp_path: Path) -> store.Store:
     return store.SqliteStore(tmp_path / "agent.db")
 
 
+ENTRIES: list[dict[str, Any]] = [
+    {
+        "id": "e1",
+        "parent_id": None,
+        "type": "message",
+        "data": {"role": "system", "content": "sys"},
+    },
+    {
+        "id": "e2",
+        "parent_id": "e1",
+        "type": "message",
+        "data": {"role": "user", "content": "the task"},
+    },
+]
+
+
+def seed_session(s: store.Store, session_id: str, project: str) -> None:
+    """Register a session by appending its seed entries through the store."""
+    for entry in ENTRIES:
+        s.append_entry(session_id, project, entry)
+
+
 BACKENDS = ["file", "sqlite"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_entries_round_trip_in_order(backend: str, tmp_path: Path) -> None:
+    """Appended entries replay unchanged, oldest first."""
+    s = make_store(backend, tmp_path)
+    seed_session(s, "run-1", config.PROJECT)
+
+    assert s.load_entries("run-1") == ENTRIES
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_load_entries_raises_for_an_unknown_session(
+    backend: str, tmp_path: Path
+) -> None:
+    """Loading a session that was never saved is a LookupError, not a silent empty."""
+    s = make_store(backend, tmp_path)
+
+    with pytest.raises(LookupError):
+        s.load_entries("nope")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_entries_and_meta_are_saved_independently(backend: str, tmp_path: Path) -> None:
+    """Saving meta does not clobber the entry log , and vice versa."""
+    s = make_store(backend, tmp_path)
+    seed_session(s, "run-1", config.PROJECT)
+    s.save_meta("run-1", store.SessionMeta(tokens_used=99, iterations=3))
+
+    assert s.load_entries("run-1") == ENTRIES
+    assert s.load_meta("run-1").tokens_used == 99
+
+
+def test_sqlite_derives_the_task_from_the_first_user_message(tmp_path: Path) -> None:
+    """The sessions listing shows the task, set once by the first user entry."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    seed_session(s, "run-1", "/proj")
+    s.append_entry(
+        "run-1",
+        "/proj",
+        {
+            "id": "e3",
+            "parent_id": "e2",
+            "type": "message",
+            "data": {"role": "user", "content": "a later redirect"},
+        },
+    )
+
+    (run,) = s.list_sessions()
+    assert run["task"] == "the task"
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
