@@ -25,7 +25,7 @@ PRICING = {
 
 WORKDIR = Path.cwd()
 PROJECT = str(WORKDIR)
-RUNS_DIR = Path(os.environ.get("AGENT_RUNS_DIR") or WORKDIR / ".agent-runs")
+SESSIONS_DIR = Path(os.environ.get("AGENT_SESSIONS_DIR") or WORKDIR / ".agent-sessions")
 MEMORY_FILE = WORKDIR / ".agent-memory.md"
 
 # --- Loop limits ---
@@ -82,11 +82,11 @@ SANDBOX_MEMORY = "512m"
 SANDBOX_CPUS = "1.0"
 
 # --- Persistence ---
-# - "sqlite" keeps every run in one central DB (shared across projects), whose
+# - "sqlite" keeps every session in one central DB (shared across projects), whose
 #   location AGENT_DB_PATH redirects so benchmark and eval runs stay out of
 #   personal history while staying queryable with the same store methods.
 # - "file" keeps per-workdir JSON under RUNS_DIR.
-# Each run is tagged with its PROJECT.
+# Each session is tagged with its PROJECT.
 
 STORE_BACKEND = os.environ.get("AGENT_STORE", "sqlite")
 DB_PATH = Path(

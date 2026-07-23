@@ -48,7 +48,7 @@ def test_use_store_routes_remember_to_the_bound_run_store(tmp_path: Path) -> Non
     tools.remember("a bound note")
 
     assert "- a bound note" in bound.load_memory(config.PROJECT)
-    source_run = bound._conn.execute(
-        "SELECT source_run FROM memory WHERE note = 'a bound note'"
+    source_session = bound._conn.execute(
+        "SELECT source_session FROM memory WHERE note = 'a bound note'"
     ).fetchone()[0]
-    assert source_run == "run-42"  # provenance came from the bound run
+    assert source_session == "run-42"  # provenance came from the bound session

@@ -209,7 +209,7 @@ def test_token_budget_exhausted_wraps_up(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_resumed_session_seeds_its_lifetime_counters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Resuming a run continues its cost, tokens, and iterations rather than resetting."""
+    """Resuming a session continues its cost, tokens, and iterations rather than resetting."""
     monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
     recorder = tracing.Recorder([])
     monkeypatch.setattr(tracing, "recorder", recorder)
@@ -217,7 +217,7 @@ def test_a_resumed_session_seeds_its_lifetime_counters(
     session = agent.AgentSession(
         list(START),
         "run-seed",
-        store.RunMeta(tokens_used=200, cost_usd=0.01, iterations=4),
+        store.SessionMeta(tokens_used=200, cost_usd=0.01, iterations=4),
     )
 
     assert session.tokens_used == 200
@@ -233,7 +233,7 @@ def test_a_resumed_run_gets_a_fresh_token_budget(
     monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
 
     session = agent.AgentSession(
-        list(START), "run-fresh", store.RunMeta(tokens_used=10_000)
+        list(START), "run-fresh", store.SessionMeta(tokens_used=10_000)
     )
 
     assert not session.over_budget()  # prior spend does not count against this leg
@@ -286,7 +286,7 @@ def test_resuming_accumulates_onto_the_earlier_run(
         ),
     )
 
-    prior = store.RunMeta(tokens_used=60, iterations=2)
+    prior = store.SessionMeta(tokens_used=60, iterations=2)
     agent.run_agent(list(START), "run-resumed", prior)
 
     meta = store.FileStore().load_meta("run-resumed")
@@ -302,27 +302,27 @@ class RecordingStore:
         self.runs: list[tuple[str, str]] = []
 
     def save_run(
-        self, run_id: str, project: str, messages: list[ChatCompletionMessageParam]
+        self, session_id: str, project: str, messages: list[ChatCompletionMessageParam]
     ) -> None:
         """Record the run id and project the loop tagged this save with."""
-        self.runs.append((run_id, project))
+        self.runs.append((session_id, project))
 
-    def load_run(self, run_id: str) -> list[ChatCompletionMessageParam]:
+    def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]:
         """Unused by this test; a fresh run never loads."""
-        raise LookupError(run_id)
+        raise LookupError(session_id)
 
-    def save_meta(self, run_id: str, meta: store.RunMeta) -> None:
+    def save_meta(self, session_id: str, meta: store.SessionMeta) -> None:
         """Ignore meta; this test only inspects save_run."""
 
-    def load_meta(self, run_id: str) -> store.RunMeta:
+    def load_meta(self, session_id: str) -> store.SessionMeta:
         """A fresh run starts from zero counters."""
-        return store.RunMeta()
+        return store.SessionMeta()
 
     def load_memory(self, project: str) -> str:
         """No memory in this test."""
         return ""
 
-    def remember(self, note: str, project: str, run_id: str) -> str:
+    def remember(self, note: str, project: str, session_id: str) -> str:
         """Unused by this test."""
         return ""
 
@@ -346,7 +346,7 @@ def test_run_agent_persists_through_the_injected_store_tagged_by_project(
     agent.run_agent(list(START), "run-store", None, recording)
 
     assert recording.runs  # the run was persisted through the injected store
-    assert all(project == config.PROJECT for _run_id, project in recording.runs)
+    assert all(project == config.PROJECT for _session_id, project in recording.runs)
 
 
 def test_the_transcript_prefix_stays_byte_stable_across_calls(

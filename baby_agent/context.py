@@ -1,4 +1,4 @@
-"""Transcript shaping: compaction, seeding a run, and mid-run redirection."""
+"""Transcript shaping: compaction, seeding a session, and redirection."""
 
 import json
 

@@ -61,18 +61,18 @@ def test_emit_routes_through_the_installed_recorder(
     assert seen[0]["event"] == "llm_call"
 
 
-def test_run_cost_reports_the_recorders_running_total(
+def test_session_cost_reports_the_recorders_running_total(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """run_cost() reflects the recorder's aggregated spend, and None when off."""
+    """session_cost() reflects the recorder's aggregated spend, and None when off."""
     monkeypatch.setattr(tracing, "recorder", None)
-    assert tracing.run_cost() is None
+    assert tracing.session_cost() is None
 
     recorder = tracing.Recorder([])
     recorder.emit("llm_call", cost_usd=0.0025)
     monkeypatch.setattr(tracing, "recorder", recorder)
 
-    assert tracing.run_cost() == pytest.approx(0.0025)
+    assert tracing.session_cost() == pytest.approx(0.0025)
 
 
 class _CaptureSink:

@@ -22,8 +22,8 @@ def test_module_entrypoint_actually_invokes_main() -> None:
     assert "usage" in result.stderr.lower()
 
 
-def test_a_bare_task_is_a_new_run() -> None:
-    """A positional argument starts a new run with no resume or redirect."""
+def test_a_bare_task_is_a_new_session() -> None:
+    """A positional argument starts a new session with no resume or redirect."""
     args = cli.parse_args(["build the thing"])
 
     assert args.task == "build the thing"
@@ -31,7 +31,7 @@ def test_a_bare_task_is_a_new_run() -> None:
 
 
 def test_resume_by_id() -> None:
-    """--resume names a saved run and implies no new task."""
+    """--resume names a saved session and implies no new task."""
     args = cli.parse_args(["--resume", "20260101-120000"])
 
     assert args.resume == "20260101-120000"
@@ -64,7 +64,7 @@ def test_invalid_combinations_are_rejected(argv: list[str]) -> None:
 def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A runnable CLI environment: temp workdir, an API key, no real model calls."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
-    monkeypatch.setattr(config, "RUNS_DIR", tmp_path / ".agent-runs")
+    monkeypatch.setattr(config, "SESSIONS_DIR", tmp_path / ".agent-sessions")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     return tmp_path
 
@@ -75,12 +75,12 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
 
     def fake_run_agent(
-        messages: Any, run_id: str, meta: Any = None, active_store: Any = None
+        messages: Any, session_id: str, meta: Any = None, active_store: Any = None
     ) -> str:
         calls.append(
             {
                 "messages": messages,
-                "run_id": run_id,
+                "session_id": session_id,
                 "meta": meta,
                 "store": active_store,
             }
@@ -98,15 +98,15 @@ def invoke(monkeypatch: pytest.MonkeyPatch, *argv: str) -> None:
 
 
 def trace_events(runs_dir: Path) -> list[dict[str, Any]]:
-    """Read every event from the single trace file a run produced."""
+    """Read every event from the single trace file a session produced."""
     (path,) = runs_dir.glob("*.trace.jsonl")
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def test_main_starts_a_new_run_seeded_with_project_memory(
+def test_main_starts_a_new_session_seeded_with_project_memory(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """A new run seeds [system, task], folds in memory, and starts from zero counters."""
+    """A new session seeds [system, task], folds in memory, and starts from zero counters."""
     store.FileStore().remember("the user prefers tabs", config.PROJECT, "earlier-run")
 
     invoke(monkeypatch, "do the thing")
@@ -116,14 +116,14 @@ def test_main_starts_a_new_run_seeded_with_project_memory(
     assert len(messages) == 2
     assert messages[1] == {"role": "user", "content": "do the thing"}
     assert "the user prefers tabs" in str(messages[0]["content"])
-    assert call["meta"] == store.RunMeta()  # a fresh run starts unmetered
+    assert call["meta"] == store.SessionMeta()  # a fresh session starts unmetered
     assert isinstance(call["store"], store.FileStore)
 
 
-def test_main_resumes_a_saved_run_with_its_lifetime_counters(
+def test_main_resumes_a_saved_session_with_its_lifetime_counters(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """Resuming reloads the transcript and continues the run's counters."""
+    """Resuming reloads the transcript and continues the session's counters."""
     saved = store.FileStore()
     transcript = [
         {"role": "system", "content": "sys"},
@@ -131,13 +131,13 @@ def test_main_resumes_a_saved_run_with_its_lifetime_counters(
     ]
     saved.save_run("run-x", config.PROJECT, transcript)  # type: ignore[arg-type]
     saved.save_meta(
-        "run-x", store.RunMeta(tokens_used=500, cost_usd=0.02, iterations=4)
+        "run-x", store.SessionMeta(tokens_used=500, cost_usd=0.02, iterations=4)
     )
 
     invoke(monkeypatch, "--resume", "run-x")
 
     (call,) = ran
-    assert call["run_id"] == "run-x"
+    assert call["session_id"] == "run-x"
     assert call["messages"] == transcript
     assert call["meta"].tokens_used == 500 and call["meta"].iterations == 4
 
@@ -162,10 +162,10 @@ def test_main_appends_a_redirect_when_resuming_with_a_message(
     assert "do Y instead" in str(call["messages"][-1]["content"])
 
 
-def test_main_exits_cleanly_when_the_run_does_not_exist(
+def test_main_exits_cleanly_when_the_session_does_not_exist(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """An unknown run id is a friendly exit, not a LookupError traceback."""
+    """An unknown session id is a friendly exit, not a LookupError traceback."""
     with pytest.raises(SystemExit) as exit_info:
         invoke(monkeypatch, "--resume", "never-saved")
 
@@ -191,7 +191,7 @@ def test_main_survives_a_trace_directory_outside_the_workdir(
 ) -> None:
     """Printing the trace path must not assume it sits inside the workdir."""
     outside = cli_env.parent / "harbor-logs"
-    monkeypatch.setattr(config, "RUNS_DIR", outside)
+    monkeypatch.setattr(config, "SESSIONS_DIR", outside)
 
     invoke(monkeypatch, "do the thing")
 
@@ -201,10 +201,10 @@ def test_main_survives_a_trace_directory_outside_the_workdir(
 def test_main_writes_a_trace_file_opening_with_run_start(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """Every run leaves a JSONL trace whose first event describes the run."""
+    """Every session leaves a JSONL trace whose first event describes the run."""
     invoke(monkeypatch, "do the thing")
 
-    first = trace_events(config.RUNS_DIR)[0]
+    first = trace_events(config.SESSIONS_DIR)[0]
     assert first["event"] == "run_start"
     assert first["task"] == "do the thing"
     assert first["resumed"] is False
@@ -221,7 +221,7 @@ def test_run_start_records_the_sandbox_mode_in_use(
 
     invoke(monkeypatch, "do the thing")
 
-    assert trace_events(config.RUNS_DIR)[0]["sandbox"] == "docker"
+    assert trace_events(config.SESSIONS_DIR)[0]["sandbox"] == "docker"
 
 
 def test_main_mirrors_events_into_sqlite_when_that_backend_is_active(
@@ -234,7 +234,7 @@ def test_main_mirrors_events_into_sqlite_when_that_backend_is_active(
     invoke(monkeypatch, "do the thing")
 
     (call,) = ran
-    events = store.SqliteStore(cli_env / "agent.db").run_events(call["run_id"])
+    events = store.SqliteStore(cli_env / "agent.db").session_events(call["session_id"])
     assert [e["event"] for e in events] == ["run_start"]
 
 
@@ -250,7 +250,7 @@ def test_main_records_an_interrupted_run_without_crashing(
 
     invoke(monkeypatch, "do the thing")  # must not propagate
 
-    end = trace_events(config.RUNS_DIR)[-1]
+    end = trace_events(config.SESSIONS_DIR)[-1]
     assert end["event"] == "run_end" and end["outcome"] == "interrupted"
 
 
@@ -267,6 +267,6 @@ def test_main_records_a_crash_and_reraises_it(
     with pytest.raises(RuntimeError, match="wheels came off"):
         invoke(monkeypatch, "do the thing")
 
-    end = trace_events(config.RUNS_DIR)[-1]
+    end = trace_events(config.SESSIONS_DIR)[-1]
     assert end["event"] == "run_end" and end["outcome"] == "crashed"
     assert "wheels came off" in end["error"]

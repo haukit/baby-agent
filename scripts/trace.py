@@ -1,9 +1,9 @@
 """Pretty-print an agent trace for debugging.
 
 Usage:
-    uv run scripts/trace.py <run_id | path/to.trace.jsonl> [--full]
+    uv run scripts/trace.py <session_id | path/to.trace.jsonl> [--full]
 
-With a bare run_id it looks under .agent-runs/. --full prints untruncated
+With a bare session_id it looks under .agent-sessions/. --full prints untruncated
 tool arguments and results instead of one-line previews.
 """
 
@@ -11,15 +11,15 @@ import json
 import sys
 from pathlib import Path
 
-RUNS_DIR = Path.cwd() / ".agent-runs"
+SESSIONS_DIR = Path.cwd() / ".agent-sessions"
 
 
 def resolve_trace(arg: str) -> Path:
-    """Turn a run_id or a path into a trace file path."""
+    """Turn a session_id or a path into a trace file path."""
     candidate = Path(arg)
     if candidate.is_file():
         return candidate
-    by_id = RUNS_DIR / f"{arg}.trace.jsonl"
+    by_id = SESSIONS_DIR / f"{arg}.trace.jsonl"
     if by_id.is_file():
         return by_id
     sys.exit(f"no trace found for {arg!r} (looked at {candidate} and {by_id})")

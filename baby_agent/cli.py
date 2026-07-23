@@ -20,8 +20,10 @@ def parse_args(argv: list[str]) -> Args:
     parser = argparse.ArgumentParser(prog="baby_agent")
 
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("task", nargs="?", help="task for a new run")
-    mode.add_argument("--resume", metavar="RUN_ID", help="resume a saved run by id")
+    mode.add_argument("task", nargs="?", help="task for a new session")
+    mode.add_argument(
+        "--resume", metavar="SESSION_ID", help="resume a saved session by id"
+    )
 
     parser.add_argument(
         "-m", "--message", help="new instruction to inject when resuming"
@@ -35,34 +37,34 @@ def parse_args(argv: list[str]) -> Args:
 
 
 def main() -> None:
-    """Entry point: start a new run from a task, or resume a saved one."""
+    """Entry point: start a new session from a task, or resume a saved one."""
     args = parse_args(sys.argv[1:])
     active_store = store.get_store()
 
     messages: list[ChatCompletionMessageParam]
     if args.resume is not None:
-        run_id = args.resume
+        session_id = args.resume
         try:
-            messages = active_store.load_run(run_id)
+            messages = active_store.load_run(session_id)
         except LookupError:
-            sys.exit(f"No saved run {run_id!r}.")
+            sys.exit(f"No saved session {session_id!r}.")
 
-        meta = active_store.load_meta(run_id)
+        meta = active_store.load_meta(session_id)
         if args.message is not None:
             messages = context.redirect(messages, args.message)
     else:
-        run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+        session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         memory = active_store.load_memory(config.PROJECT)
         messages = context.build_messages(args.task or "", memory)
-        meta = store.RunMeta()
+        meta = store.SessionMeta()
 
     if not os.environ.get("OPENAI_API_KEY"):
         sys.exit("OPENAI_API_KEY is not set.")
 
-    trace_path = config.RUNS_DIR / f"{run_id}.trace.jsonl"
+    trace_path = config.SESSIONS_DIR / f"{session_id}.trace.jsonl"
     sinks: list[tracing.Sink] = [tracing.JsonlSink(trace_path)]
     if isinstance(active_store, store.SqliteStore):
-        sinks.append(store.SqliteSink(active_store, run_id, config.PROJECT))
+        sinks.append(store.SqliteSink(active_store, session_id, config.PROJECT))
     tracing.recorder = tracing.Recorder(sinks)
     tracing.emit(
         "run_start",
@@ -81,26 +83,26 @@ def main() -> None:
         if trace_path.is_relative_to(config.WORKDIR)
         else trace_path
     )
-    print(f"[run {run_id}]; trace: {shown}")
+    print(f"[session {session_id}]; trace: {shown}")
 
     try:
-        print(f"\n{agent.run_agent(messages, run_id, meta, active_store)}")
+        print(f"\n{agent.run_agent(messages, session_id, meta, active_store)}")
     except KeyboardInterrupt:
         tracing.emit(
             "run_end",
             outcome="interrupted",
-            cost_usd=tracing.run_cost(),
+            cost_usd=tracing.session_cost(),
         )
 
         print(
-            f'\n[interrupted; resume with: python -m baby_agent --resume {run_id} --message ["optional new instruction"]]'
+            f'\n[interrupted; resume with: python -m baby_agent --resume {session_id} --message ["optional new instruction"]]'
         )
     except Exception as e:
         tracing.emit(
             "run_end",
             outcome="crashed",
             error=repr(e),
-            cost_usd=tracing.run_cost(),
+            cost_usd=tracing.session_cost(),
         )
         raise
     finally:

@@ -27,7 +27,7 @@ BACKENDS = ["file", "sqlite"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_run_round_trips(backend: str, tmp_path: Path) -> None:
+def test_transcript_round_trips(backend: str, tmp_path: Path) -> None:
     """A saved transcript loads back unchanged."""
     s = make_store(backend, tmp_path)
     s.save_run("run-1", config.PROJECT, TRANSCRIPT)
@@ -36,8 +36,8 @@ def test_run_round_trips(backend: str, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_load_run_raises_for_an_unknown_run(backend: str, tmp_path: Path) -> None:
-    """Loading a run that was never saved is a LookupError, not a silent empty."""
+def test_load_run_raises_for_an_unknown_session(backend: str, tmp_path: Path) -> None:
+    """Loading a session that was never saved is a LookupError, not a silent empty."""
     s = make_store(backend, tmp_path)
 
     with pytest.raises(LookupError):
@@ -46,13 +46,15 @@ def test_load_run_raises_for_an_unknown_run(backend: str, tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_meta_round_trips_and_defaults_to_zeros(backend: str, tmp_path: Path) -> None:
-    """Counters persist, and an unmetered run reads back as zeros."""
+    """Counters persist, and an unmetered session reads back as zeros."""
     s = make_store(backend, tmp_path)
-    assert s.load_meta("run-1") == store.RunMeta()
+    assert s.load_meta("run-1") == store.SessionMeta()
 
-    s.save_meta("run-1", store.RunMeta(tokens_used=120, cost_usd=0.0034, iterations=5))
+    s.save_meta(
+        "run-1", store.SessionMeta(tokens_used=120, cost_usd=0.0034, iterations=5)
+    )
 
-    assert s.load_meta("run-1") == store.RunMeta(
+    assert s.load_meta("run-1") == store.SessionMeta(
         tokens_used=120, cost_usd=0.0034, iterations=5
     )
 
@@ -64,7 +66,7 @@ def test_transcript_and_meta_are_saved_independently(
     """Saving meta does not clobber the transcript, and vice versa."""
     s = make_store(backend, tmp_path)
     s.save_run("run-1", config.PROJECT, TRANSCRIPT)
-    s.save_meta("run-1", store.RunMeta(tokens_used=99, iterations=3))
+    s.save_meta("run-1", store.SessionMeta(tokens_used=99, iterations=3))
 
     assert s.load_run("run-1") == TRANSCRIPT
     assert s.load_meta("run-1").tokens_used == 99
@@ -124,7 +126,7 @@ def test_save_event_splits_columns_from_payload(tmp_path: Path) -> None:
     )
 
     row = s._conn.execute(
-        "SELECT run_id, project, ts, event, data_json FROM events"
+        "SELECT session_id, project, ts, event, data_json FROM events"
     ).fetchone()
 
     assert row[:4] == ("run-1", "/proj", "t0", "llm_call")
@@ -139,7 +141,7 @@ def test_sqlite_sink_persists_recorder_events(tmp_path: Path) -> None:
     recorder.emit("tool_call", name="read_file")
 
     row = s._conn.execute(
-        "SELECT event, data_json, ts FROM events WHERE run_id = 'run-1'"
+        "SELECT event, data_json, ts FROM events WHERE session_id = 'run-1'"
     ).fetchone()
 
     assert row[0] == "tool_call"
@@ -165,36 +167,36 @@ def test_save_event_is_safe_from_parallel_tool_threads(tmp_path: Path) -> None:
     assert count == 100  # 4 workers x 25 events, nothing dropped or errored
 
 
-def test_list_runs_derives_outcome_and_orders_newest_first(tmp_path: Path) -> None:
-    """Runs come back newest-first, with outcome pulled from their run_end event."""
+def test_list_sessions_derives_outcome_and_orders_newest_first(tmp_path: Path) -> None:
+    """Sessions come back newest-first, with outcome pulled from their run_end event."""
     s = store.SqliteStore(tmp_path / "agent.db")
     s.save_run("20260101-000001", "/proj-a", TRANSCRIPT)
-    s.save_meta("20260101-000001", store.RunMeta(cost_usd=0.02, tokens_used=100))
+    s.save_meta("20260101-000001", store.SessionMeta(cost_usd=0.02, tokens_used=100))
     s.save_event(
         "20260101-000001", "/proj-a", {"event": "run_end", "outcome": "finished"}
     )
     s.save_run("20260101-000002", "/proj-b", TRANSCRIPT)  # no run_end yet
 
-    runs = s.list_runs()
+    runs = s.list_sessions()
 
-    assert [r["run_id"] for r in runs] == ["20260101-000002", "20260101-000001"]
-    finished = next(r for r in runs if r["run_id"] == "20260101-000001")
+    assert [r["session_id"] for r in runs] == ["20260101-000002", "20260101-000001"]
+    finished = next(r for r in runs if r["session_id"] == "20260101-000001")
     assert finished["outcome"] == "finished" and finished["cost_usd"] == 0.02
-    unfinished = next(r for r in runs if r["run_id"] == "20260101-000002")
+    unfinished = next(r for r in runs if r["session_id"] == "20260101-000002")
     assert unfinished["outcome"] is None  # no run_end event to derive from
 
 
-def test_list_runs_filters_by_project(tmp_path: Path) -> None:
+def test_list_sessions_filters_by_project(tmp_path: Path) -> None:
     """The project filter narrows the listing to one project."""
     s = store.SqliteStore(tmp_path / "agent.db")
     s.save_run("r1", "/proj-a", TRANSCRIPT)
     s.save_run("r2", "/proj-b", TRANSCRIPT)
 
-    assert [r["run_id"] for r in s.list_runs(project="/proj-b")] == ["r2"]
+    assert [r["session_id"] for r in s.list_sessions(project="/proj-b")] == ["r2"]
 
 
 def test_projects_lists_each_distinct_project_once(tmp_path: Path) -> None:
-    """projects() returns each project a run touched, sorted, without duplicates."""
+    """projects() returns each project a session touched, sorted, without duplicates."""
     s = store.SqliteStore(tmp_path / "agent.db")
     s.save_run("r1", "/proj-a", TRANSCRIPT)
     s.save_run("r2", "/proj-a", TRANSCRIPT)
@@ -209,13 +211,13 @@ def test_run_events_returns_parsed_payloads_in_order(tmp_path: Path) -> None:
     s.save_event("r1", "/proj", {"ts": "t0", "event": "run_start", "task": "do x"})
     s.save_event("r1", "/proj", {"ts": "t1", "event": "llm_call", "cost_usd": 0.01})
 
-    events = s.run_events("r1")
+    events = s.session_events("r1")
 
     assert [e["event"] for e in events] == ["run_start", "llm_call"]
     assert events[1]["data"]["cost_usd"] == 0.01
 
 
-def test_prefix_stability_reports_a_stable_run(tmp_path: Path) -> None:
+def test_prefix_stability_reports_a_stable_session(tmp_path: Path) -> None:
     """Growing digests that agree at shared depth are reported as a stable prefix."""
     s = store.SqliteStore(tmp_path / "agent.db")
     for shas, cached in [

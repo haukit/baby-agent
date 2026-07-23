@@ -322,22 +322,22 @@ def _run_local(command: str) -> subprocess.CompletedProcess[str]:
         ) from None
 
 
-# The active run's store and id, so the stateless remember tool can reach them.
+# The active session's store and id, so the stateless remember tool can reach them.
 # Set by run_agent for the run's lifetime; falls back to a fresh store if unset.
 _store: Store | None = None
-_run_id: str = ""
+_session_id: str = ""
 
 
-def use_store(store: Store, run_id: str) -> None:
-    """Point the remember tool at the active run's store, for the run's lifetime."""
-    global _store, _run_id
-    _store, _run_id = store, run_id
+def use_store(store: Store, session_id: str) -> None:
+    """Point the remember tool at the active session's store."""
+    global _store, _session_id
+    _store, _session_id = store, session_id
 
 
 def remember(note: str) -> str:
     """Save a durable fact to this project's memory via the active store."""
     active = _store if _store is not None else get_store()
-    result = active.remember(note, config.PROJECT, _run_id)
+    result = active.remember(note, config.PROJECT, _session_id)
     tracing.emit("remember", note=note, duplicate=result.startswith("Already"))
     return result
 

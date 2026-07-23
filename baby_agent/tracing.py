@@ -1,4 +1,4 @@
-"""Run tracing: an observer that fans run events out to pluggable sinks."""
+"""Tracing: an observer that fans trace events out to pluggable sinks."""
 
 import json
 import threading
@@ -8,13 +8,13 @@ from typing import Any, Protocol
 
 
 class Sink(Protocol):
-    """A consumer of run events; each event is a timestamped record."""
+    """A consumer of trace events; each event is a timestamped record."""
 
     def handle(self, record: dict[str, Any]) -> None: ...
 
 
 class JsonlSink:
-    """Append each event as one JSONL line to a run's trace file."""
+    """Append each event as one JSONL line to a session's trace file."""
 
     def __init__(self, path: Path) -> None:
         """Prepare the trace file's directory and guard writes across threads."""
@@ -42,7 +42,7 @@ class CostAggregator:
 
 
 class Recorder:
-    """Fan run events out to its sinks, timestamping each and totalling cost."""
+    """Fan trace events out to its sinks, timestamping each and totalling cost."""
 
     def __init__(self, sinks: list[Sink]) -> None:
         """Add the cost aggregator to the front of the given sinks."""
@@ -65,11 +65,11 @@ recorder: Recorder | None = None
 
 
 def emit(event: str, **fields: object) -> None:
-    """Emit a run event to the installed recorder, if tracing is active."""
+    """Emit a trace event to the installed recorder, if tracing is active."""
     if recorder is not None:
         recorder.emit(event, **fields)
 
 
-def run_cost() -> float | None:
-    """Total USD spent so far this run, or None if tracing is off."""
+def session_cost() -> float | None:
+    """Total USD the session has spent so far, or None if tracing is off."""
     return round(recorder.cost.total_cost_usd, 6) if recorder is not None else None

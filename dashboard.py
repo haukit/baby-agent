@@ -2,7 +2,7 @@
 
 Run it with:  uv run --group dashboard streamlit run dashboard.py
 
-Only the SQLite backend is browsable (the file backend keeps runs per-workdir).
+Only the SQLite backend is browsable (the file backend keeps sessions per-workdir).
 All querying lives on SqliteStore; this module is just presentation.
 """
 
@@ -38,31 +38,31 @@ def sidebar_filters(db: store.SqliteStore) -> tuple[str | None, str | None, str 
     return project, None, None
 
 
-def overview(runs: list[dict[str, Any]]) -> None:
-    """Metric tiles, a cost-over-time chart, and the runs table."""
-    total_cost = sum(float(r["cost_usd"] or 0) for r in runs)
-    total_tokens = sum(int(r["tokens"] or 0) for r in runs)
+def overview(sessions: list[dict[str, Any]]) -> None:
+    """Metric tiles, a cost-over-time chart, and the sessions table."""
+    total_cost = sum(float(s["cost_usd"] or 0) for s in sessions)
+    total_tokens = sum(int(s["tokens"] or 0) for s in sessions)
 
     cols = st.columns(3)
-    cols[0].metric("Runs", len(runs))
+    cols[0].metric("Sessions", len(sessions))
     cols[1].metric("Cost", f"${total_cost:.4f}")
     cols[2].metric("Tokens", f"{total_tokens:,}")
 
-    if not runs:
-        st.info("No runs match these filters yet.")
+    if not sessions:
+        st.info("No sessions match these filters yet.")
         return
 
-    frame = pd.DataFrame(runs)
+    frame = pd.DataFrame(sessions)
     frame["day"] = pd.to_datetime(frame["created_at"]).dt.date
 
     st.subheader("Cost over time")
     st.bar_chart(frame.groupby("day")["cost_usd"].sum())
 
-    st.subheader("Runs")
+    st.subheader("Sessions")
     st.dataframe(
         frame[
             [
-                "run_id",
+                "session_id",
                 "created_at",
                 "project",
                 "task",
@@ -77,14 +77,14 @@ def overview(runs: list[dict[str, Any]]) -> None:
     )
 
 
-def run_detail(db: store.SqliteStore, runs: list[dict[str, Any]]) -> None:
-    """A timeline of the selected run's events, payloads expanded into columns."""
-    st.subheader("Run detail")
-    if not runs:
+def session_detail(db: store.SqliteStore, sessions: list[dict[str, Any]]) -> None:
+    """A timeline of the selected session's events, payloads expanded into columns."""
+    st.subheader("Session detail")
+    if not sessions:
         return
 
-    run_id = st.selectbox("Inspect a run", [r["run_id"] for r in runs])
-    events = db.run_events(str(run_id))
+    session_id = st.selectbox("Inspect a session", [s["session_id"] for s in sessions])
+    events = db.session_events(str(session_id))
     st.caption(f"{len(events)} events")
     st.dataframe(
         pd.DataFrame(
@@ -97,15 +97,15 @@ def run_detail(db: store.SqliteStore, runs: list[dict[str, Any]]) -> None:
 
 def main() -> None:
     """Render the whole dashboard for one Streamlit run."""
-    st.set_page_config(page_title="baby-agent runs", layout="wide")
+    st.set_page_config(page_title="baby-agent sessions", layout="wide")
     st.title("baby-agent")
 
     db = open_store()
     project, since, until = sidebar_filters(db)
-    runs = db.list_runs(project=project, since=since, until=until)
+    sessions = db.list_sessions(project=project, since=since, until=until)
 
-    overview(runs)
-    run_detail(db, runs)
+    overview(sessions)
+    session_detail(db, sessions)
 
 
 if __name__ == "__main__":

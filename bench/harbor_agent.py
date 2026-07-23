@@ -169,13 +169,13 @@ class BabyAgent(BaseInstalledAgent):
     ) -> None:
         """Run baby-agent on one benchmark task inside the task container."""
         # Configure baby-agent for unattended execution inside Harbor's container.
-        # Store its persistent run database/logs on Harbor's mounted logs directory
+        # Store its persistent session database/logs on Harbor's mounted logs directory
         # so they can still be read after the agent process finishes.
         env = {
             "AGENT_SANDBOX": "contained",
             "AGENT_AUTO_APPROVE": "1",
             "AGENT_DB_PATH": f"{LOGS_DIR}/{DB_NAME}",
-            "AGENT_RUNS_DIR": LOGS_DIR,
+            "AGENT_SESSIONS_DIR": LOGS_DIR,
         }
 
         if not self.model_name:

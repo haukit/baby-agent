@@ -21,7 +21,7 @@ def write_run_database(path: Path, calls: list[dict[str, object]]) -> None:
     # schema here rather than needing to run the actual agent in every unit test.
     connection.execute(
         "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "run_id TEXT, project TEXT, ts TEXT, event TEXT, data_json TEXT)"
+        "session_id TEXT, project TEXT, ts TEXT, event TEXT, data_json TEXT)"
     )
 
     for call in calls:
