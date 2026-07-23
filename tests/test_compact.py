@@ -1,18 +1,23 @@
-"""Compaction: transcript shape, the tool-call protocol invariant, truncation."""
+"""Compaction: context shape, the tool-call protocol invariant, truncation."""
 
-from typing import Any
+from typing import Any, cast
 
 from helpers import ScriptedClient, assert_protocol_valid, make_message
 
-from baby_agent import context, tools
+from baby_agent import context, store, tools
+from baby_agent.session import Session
 
 
-def build_transcript(rounds: int, tools_per_round: int = 1) -> list[dict[str, Any]]:
-    """Build a [system, task] transcript plus N rounds of answered tool calls."""
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "task"},
-    ]
+def build_session(session_id: str, rounds: int, tools_per_round: int = 1) -> Session:
+    """Build a [system, task] session plus N rounds of answered tool calls."""
+    session = Session.begin(
+        session_id,
+        store.FileStore(),
+        cast(
+            Any,
+            [{"role": "system", "content": "sys"}, {"role": "task", "content": "task"}],
+        ),
+    )
 
     for r in range(rounds):
         calls = [
@@ -23,13 +28,13 @@ def build_transcript(rounds: int, tools_per_round: int = 1) -> list[dict[str, An
             }
             for i in range(tools_per_round)
         ]
-        messages.append({"role": "assistant", "tool_calls": calls})
+        session.append_message(cast(Any, {"role": "assistant", "tool_calls": calls}))
         for i in range(tools_per_round):
-            messages.append(
+            session.append_message(
                 {"role": "tool", "tool_call_id": f"call_{r}_{i}", "content": "out"}
             )
 
-    return messages
+    return session
 
 
 def summariser() -> ScriptedClient:
@@ -38,33 +43,79 @@ def summariser() -> ScriptedClient:
 
 
 def test_compact_never_orphans_a_tool_message() -> None:
-    """The tail must not start mid-group, across many transcript shapes."""
+    """The tail must not start mid-group, across many session shapes."""
     for rounds in range(1, 12):
         for per_round in (1, 2, 3):
-            original = build_transcript(rounds, per_round)
-            result = context.compact(summariser(), original)  # type: ignore[arg-type]
-            assert_protocol_valid(result)
+            session = build_session(f"run-{rounds}-{per_round}", rounds, per_round)
+            context.compact(summariser(), session)  # type: ignore[arg-type]
+            assert_protocol_valid(session.messages())
 
 
 def test_compact_keeps_system_and_task_verbatim() -> None:
-    """messages[0:2] survive compaction; the middle becomes a summary message."""
-    original = build_transcript(rounds=11)
-    result = context.compact(summariser(), original)  # type: ignore[arg-type]
+    """The first two messages survive compaction."""
+    session = build_session("run-verbatim", rounds=11)
+    before = list(session.messages())
 
-    assert result[0] == original[0]
-    assert result[1] == original[1]
-    assert len(result) < len(original)
+    context.compact(summariser(), session)  # type: ignore[arg-type]
+
+    result = session.messages()
+    assert result[0] == before[0]
+    assert result[1] == before[1]
+    assert len(result) < len(before)
     assert result[2]["role"] == "user"
     assert "SUMMARY-TEXT" in str(result[2]["content"])
 
 
 def test_compact_is_a_noop_when_there_is_nothing_to_drop() -> None:
-    """A short transcript is returned unchanged, without calling the summariser."""
+    """A short session is left unchanged, without calling the summariser."""
     client = summariser()
-    short = build_transcript(rounds=1)
+    session = build_session("run-short", rounds=1)
+    before = list(session.messages())
 
-    assert context.compact(client, short) == short  # type: ignore[arg-type]
+    context.compact(client, session)  # type: ignore[arg-type]
+
+    assert session.messages() == before
     assert client.calls == []
+
+
+def test_a_second_compaction_folds_in_the_first_summary() -> None:
+    """Compacting again summarizes over the earlier summary, leaving one of them."""
+    session = build_session("run-twice", rounds=11)
+    context.compact(summariser(), session)  # type: ignore[arg-type]
+
+    for r in range(20, 31):  # grow a new long tail past the first compaction
+        session.append_message(
+            cast(
+                Any,
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": f"late_{r}",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": "{}"},
+                        }
+                    ],
+                },
+            ),
+        )
+        session.append_message(
+            cast(Any, {"role": "tool", "tool_call_id": f"late_{r}", "content": "out"}),
+        )
+
+    second = ScriptedClient([make_message(content="SECOND-SUMMARY")])
+    context.compact(second, session)  # type: ignore[arg-type]
+
+    result = session.messages()
+
+    assert_protocol_valid(result)
+    summaries = [m for m in result if "compacted" in str(m.get("content", ""))]
+    assert len(summaries) == 1
+    assert "SECOND-SUMMARY" in str(summaries[0].get("content"))
+
+    # The first summary was part of the middle the second compaction absorbed.
+    payload = str(second.calls[0]["messages"][1]["content"])
+    assert "SUMMARY-TEXT" in payload
 
 
 def test_truncate_keeps_head_and_tail_and_reports_the_gap() -> None:

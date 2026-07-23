@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from baby_agent import agent, cli, config, store
+from baby_agent import agent, cli, config, session, store
 
 
 def test_module_entrypoint_actually_invokes_main() -> None:
@@ -74,17 +74,8 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Replace the agent loop, recording what main handed it."""
     calls: list[dict[str, Any]] = []
 
-    def fake_run_agent(
-        messages: Any, session_id: str, meta: Any = None, active_store: Any = None
-    ) -> str:
-        calls.append(
-            {
-                "messages": messages,
-                "session_id": session_id,
-                "meta": meta,
-                "store": active_store,
-            }
-        )
+    def fake_run_agent(run_session: Any, meta: Any = None) -> str:
+        calls.append({"session": run_session, "meta": meta})
         return "stub answer"
 
     monkeypatch.setattr(agent, "run_agent", fake_run_agent)
@@ -112,12 +103,12 @@ def test_main_starts_a_new_session_seeded_with_project_memory(
     invoke(monkeypatch, "do the thing")
 
     (call,) = ran
-    messages = call["messages"]
+    messages = call["session"].messages()
     assert len(messages) == 2
     assert messages[1] == {"role": "user", "content": "do the thing"}
     assert "the user prefers tabs" in str(messages[0]["content"])
     assert call["meta"] == store.SessionMeta()  # a fresh session starts unmetered
-    assert isinstance(call["store"], store.FileStore)
+    assert isinstance(call["session"].store, store.FileStore)
 
 
 def test_main_resumes_a_saved_session_with_its_lifetime_counters(
@@ -125,11 +116,11 @@ def test_main_resumes_a_saved_session_with_its_lifetime_counters(
 ) -> None:
     """Resuming reloads the transcript and continues the session's counters."""
     saved = store.FileStore()
-    transcript = [
+    transcript: list[Any] = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "original task"},
     ]
-    saved.save_run("run-x", config.PROJECT, transcript)  # type: ignore[arg-type]
+    session.Session.begin("run-x", saved, transcript)
     saved.save_meta(
         "run-x", store.SessionMeta(tokens_used=500, cost_usd=0.02, iterations=4)
     )
@@ -137,8 +128,8 @@ def test_main_resumes_a_saved_session_with_its_lifetime_counters(
     invoke(monkeypatch, "--resume", "run-x")
 
     (call,) = ran
-    assert call["session_id"] == "run-x"
-    assert call["messages"] == transcript
+    assert call["session"].id == "run-x"
+    assert call["session"].messages() == transcript
     assert call["meta"].tokens_used == 500 and call["meta"].iterations == 4
 
 
@@ -146,20 +137,19 @@ def test_main_appends_a_redirect_when_resuming_with_a_message(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
     """-m on a resume appends the new instruction to the reloaded transcript."""
-    saved = store.FileStore()
-    saved.save_run(
+    session.Session.begin(
         "run-x",
-        config.PROJECT,
+        store.FileStore(),
         [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "original task"},
-        ],  # type: ignore[arg-type]
+        ],
     )
 
     invoke(monkeypatch, "--resume", "run-x", "-m", "do Y instead")
 
     (call,) = ran
-    assert "do Y instead" in str(call["messages"][-1]["content"])
+    assert "do Y instead" in str(call["session"].messages()[-1]["content"])
 
 
 def test_main_exits_cleanly_when_the_session_does_not_exist(
@@ -234,7 +224,7 @@ def test_main_mirrors_events_into_sqlite_when_that_backend_is_active(
     invoke(monkeypatch, "do the thing")
 
     (call,) = ran
-    events = store.SqliteStore(cli_env / "agent.db").session_events(call["session_id"])
+    events = store.SqliteStore(cli_env / "agent.db").session_events(call["session"].id)
     assert [e["event"] for e in events] == ["run_start"]
 
 

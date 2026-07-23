@@ -5,9 +5,7 @@ import sqlite3
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Protocol, cast
-
-from openai.types.chat import ChatCompletionMessageParam
+from typing import Any, Protocol
 
 from baby_agent import config
 from baby_agent.errors import ToolError
@@ -25,12 +23,6 @@ class SessionMeta:
 class Store(Protocol):
     """Persistence for a session's entry log, its lifetime counters, and memory."""
 
-    def save_run(
-        self, session_id: str, project: str, messages: list[ChatCompletionMessageParam]
-    ) -> None: ...
-
-    def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]: ...
-
     def append_entry(
         self, session_id: str, project: str, entry: dict[str, Any]
     ) -> None: ...
@@ -46,24 +38,8 @@ class Store(Protocol):
     def remember(self, note: str, project: str, session_id: str) -> str: ...
 
 
-def _task_of(messages: list[ChatCompletionMessageParam]) -> str:
-    """Pull the session's task (the first user message) for the sessions listing."""
-    if len(messages) < 2:
-        return ""
-    return str(cast(dict[str, Any], messages[1]).get("content", ""))[:500]
-
-
 class FileStore:
     """Per-workdir persistence: JSON transcripts under SESSIONS_DIR, memory in a file."""
-
-    def save_run(
-        self, session_id: str, project: str, messages: list[ChatCompletionMessageParam]
-    ) -> None:
-        """Snapshot the transcript so a crashed or interrupted session can be resumed."""
-        config.SESSIONS_DIR.mkdir(exist_ok=True)
-        (config.SESSIONS_DIR / f"{session_id}.json").write_text(
-            json.dumps(messages, indent=2)
-        )
 
     def append_entry(
         self, session_id: str, project: str, entry: dict[str, Any]
@@ -80,13 +56,6 @@ class FileStore:
             raise LookupError(session_id)
 
         return [json.loads(line) for line in path.read_text().splitlines() if line]
-
-    def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]:
-        """Load a saved transcript, raising LookupError if there is none."""
-        path = config.SESSIONS_DIR / f"{session_id}.json"
-        if not path.is_file():
-            raise LookupError(session_id)
-        return json.loads(path.read_text())
 
     def save_meta(self, session_id: str, meta: SessionMeta) -> None:
         """Snapshot the session's lifetime counters so the next run continues them."""
@@ -135,8 +104,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at      TEXT DEFAULT CURRENT_TIMESTAMP,
     cost_usd        REAL DEFAULT 0,
     tokens          INTEGER DEFAULT 0,
-    iterations      INTEGER DEFAULT 0,
-    transcript_json TEXT
+    iterations      INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS entries (
     seq             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -182,30 +150,6 @@ class SqliteStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
-
-    def save_run(
-        self, session_id: str, project: str, messages: list[ChatCompletionMessageParam]
-    ) -> None:
-        """Upsert the session's identity and transcript, leaving its counters untouched."""
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO sessions (session_id, project, task, transcript_json) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(session_id) DO UPDATE SET "
-                "project=excluded.project, task=excluded.task, "
-                "transcript_json=excluded.transcript_json",
-                (session_id, project, _task_of(messages), json.dumps(messages)),
-            )
-            self._conn.commit()
-
-    def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]:
-        """Load a saved transcript, raising LookupError if there is none."""
-        row = self._conn.execute(
-            "SELECT transcript_json FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        if row is None or row[0] is None:
-            raise LookupError(session_id)
-        return json.loads(row[0])
 
     def append_entry(
         self, session_id: str, project: str, entry: dict[str, Any]

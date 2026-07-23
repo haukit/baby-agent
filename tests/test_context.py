@@ -2,8 +2,6 @@
 
 from typing import Any, cast
 
-import pytest
-
 from baby_agent import context, tools
 
 
@@ -62,25 +60,10 @@ def test_build_messages_folds_memory_into_the_system_message() -> None:
     assert "the user prefers tabs" in str(messages[0]["content"])
 
 
-def test_redirect_appends_a_framed_user_instruction() -> None:
-    """A new instruction is appended as a user message, preserving prior history."""
-    saved: list[Any] = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "original"},
-    ]
-    result = as_dicts(context.redirect(list(saved), "do Y instead"))
+def test_redirect_message_frames_the_new_instructions() -> None:
+    """A redirect renders as a user message labelled as a new instruction."""
+    message = as_dicts([context.redirect_message("do Y instead")])[0]
 
-    assert len(result) == len(saved) + 1
-    assert result[-1]["role"] == "user"
-    assert "do Y instead" in str(result[-1]["content"])
-    assert "New instruction" in str(result[-1]["content"])
-
-
-def test_redirect_leaves_earlier_messages_untouched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Redirection only adds; it never rewrites the resumed transcript."""
-    saved: list[Any] = [{"role": "system", "content": "sys"}]
-    result = context.redirect(saved, "go")
-
-    assert result[0] == {"role": "system", "content": "sys"}
+    assert message["role"] == "user"
+    assert "do Y instead" in str(message["content"])
+    assert "New instruction" in str(message["content"])

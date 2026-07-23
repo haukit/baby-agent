@@ -14,6 +14,8 @@ from typing import Any
 
 from openai import OpenAI
 
+from baby_agent import session
+
 PROJECT = Path(__file__).resolve().parent
 JUDGE_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-nano")
 RUN_TIMEOUT_SECONDS = 300
@@ -124,9 +126,15 @@ def run_case(case: EvalCase) -> RunResult:
     if traces:
         events = [json.loads(line) for line in traces[-1].read_text().splitlines()]
 
-    snapshots = sorted(workdir.glob(".agent-sessions/*.json"))
-    if snapshots:
-        transcript = json.loads(snapshots[-1].read_text())
+    logs = sorted(workdir.glob(".agent-sessions/*.entries.jsonl"))
+    if logs:
+        entries = [
+            session.Entry.from_dict(json.loads(line))
+            for line in logs[-1].read_text().splitlines()
+            if line
+        ]
+        branch = session.branch_of(entries, session.leaf_of(entries))
+        transcript = [e.data for e in branch if e.type == session.MESSAGE]
 
     return RunResult(
         workdir, proc.stdout, proc.stderr, proc.returncode, events, transcript

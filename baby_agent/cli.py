@@ -4,9 +4,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
-from openai.types.chat import ChatCompletionMessageParam
-
-from baby_agent import agent, config, context, store, tracing
+from baby_agent import agent, config, context, session, store, tracing
 
 
 @dataclass
@@ -41,25 +39,28 @@ def main() -> None:
     args = parse_args(sys.argv[1:])
     active_store = store.get_store()
 
-    messages: list[ChatCompletionMessageParam]
+    # Check credentials before touching any session: a resume with --at or -m
+    # appends persistent entries, which must not happen on a run that cannot start.
+    if not os.environ.get("OPENAI_API_KEY"):
+        sys.exit("OPENAI_API_KEY is not set.")
+
     if args.resume is not None:
         session_id = args.resume
         try:
-            messages = active_store.load_run(session_id)
+            run_session = session.Session.load(session_id, active_store)
         except LookupError:
             sys.exit(f"No saved session {session_id!r}.")
 
         meta = active_store.load_meta(session_id)
         if args.message is not None:
-            messages = context.redirect(messages, args.message)
+            run_session.append_message(context.redirect_message(args.message))
     else:
         session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         memory = active_store.load_memory(config.PROJECT)
-        messages = context.build_messages(args.task or "", memory)
+        run_session = session.Session.begin(
+            session_id, active_store, context.build_messages(args.task or "", memory)
+        )
         meta = store.SessionMeta()
-
-    if not os.environ.get("OPENAI_API_KEY"):
-        sys.exit("OPENAI_API_KEY is not set.")
 
     trace_path = config.SESSIONS_DIR / f"{session_id}.trace.jsonl"
     sinks: list[tracing.Sink] = [tracing.JsonlSink(trace_path)]
@@ -68,7 +69,7 @@ def main() -> None:
     tracing.recorder = tracing.Recorder(sinks)
     tracing.emit(
         "run_start",
-        task=str(messages[1].get("content", ""))[:500],
+        task=str(run_session.messages()[1].get("content", ""))[:500],
         model=config.MODEL,
         resumed=args.resume is not None,
         redirect=args.message,
@@ -86,7 +87,7 @@ def main() -> None:
     print(f"[session {session_id}]; trace: {shown}")
 
     try:
-        print(f"\n{agent.run_agent(messages, session_id, meta, active_store)}")
+        print(f"\n{agent.run_agent(run_session, meta)}")
     except KeyboardInterrupt:
         tracing.emit(
             "run_end",

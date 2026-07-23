@@ -1,6 +1,6 @@
-"""The agent loop: every way a run can terminate, and the transcript it leaves."""
+"""The agent loop: every way a run can terminate, and the session it leaves."""
 
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from helpers import (
@@ -12,12 +12,17 @@ from helpers import (
 )
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent, config, store, tracing
+from baby_agent import agent, config, session, store, tracing
 
 START: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
     {"role": "user", "content": "task"},
 ]
+
+
+def seed(session_id: str) -> session.Session:
+    """A fresh [system, task] session for one test run over the file store."""
+    return session.Session.begin(session_id, store.FileStore(), list(START))
 
 
 def install(monkeypatch: pytest.MonkeyPatch, client: ScriptedClient) -> ScriptedClient:
@@ -46,7 +51,7 @@ def test_finish_tool_ends_the_run_with_its_summary(
         ),
     )
 
-    assert agent.run_agent(list(START), "run-finish") == "did it"
+    assert agent.run_agent(seed("run-finish")) == "did it"
 
 
 def test_finish_with_malformed_arguments_falls_back_to_raw_arguments(
@@ -60,13 +65,13 @@ def test_finish_with_malformed_arguments_falls_back_to_raw_arguments(
         ),
     )
 
-    assert agent.run_agent(list(START), "run-broken-finish") == "{broken"
+    assert agent.run_agent(seed("run-broken-finish")) == "{broken"
 
 
 def test_saved_transcript_answers_every_tool_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The persisted transcript is protocol-valid, so it can be resumed."""
+    """The persisted session builds a protocol-valid context, so it can be resumed."""
     install(
         monkeypatch,
         ScriptedClient(
@@ -83,9 +88,10 @@ def test_saved_transcript_answers_every_tool_call(
         ),
     )
 
-    agent.run_agent(list(START), "run-protocol")
+    agent.run_agent(seed("run-protocol"))
 
-    assert_protocol_valid(store.FileStore().load_run("run-protocol"))
+    reloaded = session.Session.load("run-protocol", store.FileStore())
+    assert_protocol_valid(reloaded.messages())
 
 
 def test_free_text_reply_forces_a_finish_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,7 +110,7 @@ def test_free_text_reply_forces_a_finish_call(monkeypatch: pytest.MonkeyPatch) -
         ),
     )
 
-    assert agent.run_agent(list(START), "run-force") == "properly done"
+    assert agent.run_agent(seed("run-force")) == "properly done"
     assert client.calls[0]["tool_choice"] == "auto"
     assert client.calls[1]["tool_choice"] == config.FINISH_TOOL_CHOICE
 
@@ -120,7 +126,7 @@ def test_forced_finish_that_still_returns_prose_is_accepted(
         ),
     )
 
-    assert agent.run_agent(list(START), "run-valve") == "still prose"
+    assert agent.run_agent(seed("run-valve")) == "still prose"
 
 
 def test_mid_task_prose_forces_finish_only_once(
@@ -144,9 +150,9 @@ def test_mid_task_prose_forces_finish_only_once(
         ),
     )
 
-    assert agent.run_agent(list(START), "run-once") == "forced"
+    assert agent.run_agent(seed("run-once")) == "forced"
 
-    saved = store.FileStore().load_run("run-once")
+    saved = session.Session.load("run-once", store.FileStore()).messages()
     forces = [
         message
         for message in saved
@@ -180,7 +186,7 @@ def test_iteration_limit_wraps_up_with_tools_disabled(
         ),
     )
 
-    assert agent.run_agent(list(START), "run-limit") == "partial progress"
+    assert agent.run_agent(seed("run-limit")) == "partial progress"
     assert client.calls[-1]["tool_choice"] == "none"
 
 
@@ -202,7 +208,7 @@ def test_token_budget_exhausted_wraps_up(monkeypatch: pytest.MonkeyPatch) -> Non
         ),
     )
 
-    assert agent.run_agent(list(START), "run-budget") == "ran out of budget"
+    assert agent.run_agent(seed("run-budget")) == "ran out of budget"
     assert client.calls[-1]["tool_choice"] == "none"
 
 
@@ -214,14 +220,13 @@ def test_a_resumed_session_seeds_its_lifetime_counters(
     recorder = tracing.Recorder([])
     monkeypatch.setattr(tracing, "recorder", recorder)
 
-    session = agent.AgentSession(
-        list(START),
-        "run-seed",
+    loop = agent.AgentLoop(
+        seed("run-seed"),
         store.SessionMeta(tokens_used=200, cost_usd=0.01, iterations=4),
     )
 
-    assert session.tokens_used == 200
-    assert session.iterations == 4
+    assert loop.tokens_used == 200
+    assert loop.iterations == 4
     assert recorder.cost.total_cost_usd == 0.01
 
 
@@ -232,14 +237,12 @@ def test_a_resumed_run_gets_a_fresh_token_budget(
     monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
     monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
 
-    session = agent.AgentSession(
-        list(START), "run-fresh", store.SessionMeta(tokens_used=10_000)
-    )
+    loop = agent.AgentLoop(seed("run-fresh"), store.SessionMeta(tokens_used=10_000))
 
-    assert not session.over_budget()  # prior spend does not count against this leg
+    assert not loop.over_budget()  # prior spend does not count against this leg
 
-    session.tokens_used += 60  # spend past the budget within this invocation
-    assert session.over_budget()
+    loop.tokens_used += 60  # spend past the budget within this invocation
+    assert loop.over_budget()
 
 
 def test_finished_run_persists_its_lifetime_counters(
@@ -263,7 +266,7 @@ def test_finished_run_persists_its_lifetime_counters(
         ),
     )
 
-    agent.run_agent(list(START), "run-counters")
+    agent.run_agent(seed("run-counters"))
 
     meta = store.FileStore().load_meta("run-counters")
     assert meta.iterations == 2  # one advance per model call
@@ -287,7 +290,7 @@ def test_resuming_accumulates_onto_the_earlier_run(
     )
 
     prior = store.SessionMeta(tokens_used=60, iterations=2)
-    agent.run_agent(list(START), "run-resumed", prior)
+    agent.run_agent(seed("run-resumed"), prior)
 
     meta = store.FileStore().load_meta("run-resumed")
     assert meta.iterations == 3  # 2 prior + 1 this leg
@@ -295,24 +298,26 @@ def test_resuming_accumulates_onto_the_earlier_run(
 
 
 class RecordingStore:
-    """A store that records the save_run calls the loop makes through it."""
+    """A store that records the append_entry calls the loop makes through it."""
 
     def __init__(self) -> None:
-        """Start with no recorded runs."""
-        self.runs: list[tuple[str, str]] = []
+        """Start with no recorded entries."""
+        self.appends: list[tuple[str, Any]] = []
+        self._entries: list[dict[str, Any]] = []
 
-    def save_run(
-        self, session_id: str, project: str, messages: list[ChatCompletionMessageParam]
+    def append_entry(
+        self, session_id: str, project: str, entry: dict[str, Any]
     ) -> None:
-        """Record the run id and project the loop tagged this save with."""
-        self.runs.append((session_id, project))
+        """Record the run id and project this entry was tagged with."""
+        self.appends.append((session_id, project))
+        self._entries.append(entry)
 
-    def load_run(self, session_id: str) -> list[ChatCompletionMessageParam]:
-        """Unused by this test; a fresh run never loads."""
-        raise LookupError(session_id)
+    def load_entries(self, session_id: str) -> list[dict[str, Any]]:
+        """Replay what was appended so far."""
+        return list(self._entries)
 
     def save_meta(self, session_id: str, meta: store.SessionMeta) -> None:
-        """Ignore meta; this test only inspects save_run."""
+        """Ignore meta; this test only inspects append_entry.."""
 
     def load_meta(self, session_id: str) -> store.SessionMeta:
         """A fresh run starts from zero counters."""
@@ -330,7 +335,7 @@ class RecordingStore:
 def test_run_agent_persists_through_the_injected_store_tagged_by_project(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The loop saves via the store it is handed, tagging each run with the project."""
+    """The loop appends via the store it is handed, tagging entries with the project."""
     install(
         monkeypatch,
         ScriptedClient(
@@ -343,10 +348,10 @@ def test_run_agent_persists_through_the_injected_store_tagged_by_project(
     )
     recording = RecordingStore()
 
-    agent.run_agent(list(START), "run-store", None, recording)
+    agent.run_agent(session.Session.begin("run-store", recording, list(START)))
 
-    assert recording.runs  # the run was persisted through the injected store
-    assert all(project == config.PROJECT for _session_id, project in recording.runs)
+    assert recording.appends  # the run was persisted through the injected store
+    assert all(project == config.PROJECT for _session_id, project in recording.appends)
 
 
 def test_the_transcript_prefix_stays_byte_stable_across_calls(
@@ -387,7 +392,7 @@ def test_the_transcript_prefix_stays_byte_stable_across_calls(
 
     monkeypatch.setattr(tracing, "recorder", tracing.Recorder([Capture()]))
 
-    agent.run_agent(list(START), "run-stable")
+    agent.run_agent(seed("run-stable"))
 
     calls = [e for e in seen if e["event"] == "llm_call"]
     assert len(calls) == 4  # the property is only meaningful across several calls

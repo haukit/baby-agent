@@ -7,22 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from openai.types.chat import ChatCompletionMessageParam
 
 from baby_agent import config, store, tracing
-
-TRANSCRIPT: list[ChatCompletionMessageParam] = [
-    {"role": "system", "content": "sys"},
-    {"role": "user", "content": "the task"},
-]
-
-
-def make_store(name: str, tmp_path: Path) -> store.Store:
-    """Build the named backend pointed at temp state."""
-    if name == "file":
-        return store.FileStore()
-    return store.SqliteStore(tmp_path / "agent.db")
-
 
 ENTRIES: list[dict[str, Any]] = [
     {
@@ -40,10 +26,17 @@ ENTRIES: list[dict[str, Any]] = [
 ]
 
 
-def seed_session(s: store.Store, session_id: str, project: str) -> None:
+def seed_run(s: store.Store, session_id: str, project: str) -> None:
     """Register a session by appending its seed entries through the store."""
     for entry in ENTRIES:
         s.append_entry(session_id, project, entry)
+
+
+def make_store(name: str, tmp_path: Path) -> store.Store:
+    """Build the named backend pointed at temp state."""
+    if name == "file":
+        return store.FileStore()
+    return store.SqliteStore(tmp_path / "agent.db")
 
 
 BACKENDS = ["file", "sqlite"]
@@ -53,7 +46,7 @@ BACKENDS = ["file", "sqlite"]
 def test_entries_round_trip_in_order(backend: str, tmp_path: Path) -> None:
     """Appended entries replay unchanged, oldest first."""
     s = make_store(backend, tmp_path)
-    seed_session(s, "run-1", config.PROJECT)
+    seed_run(s, "run-1", config.PROJECT)
 
     assert s.load_entries("run-1") == ENTRIES
 
@@ -67,54 +60,6 @@ def test_load_entries_raises_for_an_unknown_session(
 
     with pytest.raises(LookupError):
         s.load_entries("nope")
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_entries_and_meta_are_saved_independently(backend: str, tmp_path: Path) -> None:
-    """Saving meta does not clobber the entry log , and vice versa."""
-    s = make_store(backend, tmp_path)
-    seed_session(s, "run-1", config.PROJECT)
-    s.save_meta("run-1", store.SessionMeta(tokens_used=99, iterations=3))
-
-    assert s.load_entries("run-1") == ENTRIES
-    assert s.load_meta("run-1").tokens_used == 99
-
-
-def test_sqlite_derives_the_task_from_the_first_user_message(tmp_path: Path) -> None:
-    """The sessions listing shows the task, set once by the first user entry."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    seed_session(s, "run-1", "/proj")
-    s.append_entry(
-        "run-1",
-        "/proj",
-        {
-            "id": "e3",
-            "parent_id": "e2",
-            "type": "message",
-            "data": {"role": "user", "content": "a later redirect"},
-        },
-    )
-
-    (run,) = s.list_sessions()
-    assert run["task"] == "the task"
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_transcript_round_trips(backend: str, tmp_path: Path) -> None:
-    """A saved transcript loads back unchanged."""
-    s = make_store(backend, tmp_path)
-    s.save_run("run-1", config.PROJECT, TRANSCRIPT)
-
-    assert s.load_run("run-1") == TRANSCRIPT
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_load_run_raises_for_an_unknown_session(backend: str, tmp_path: Path) -> None:
-    """Loading a session that was never saved is a LookupError, not a silent empty."""
-    s = make_store(backend, tmp_path)
-
-    with pytest.raises(LookupError):
-        s.load_run("nope")
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -133,16 +78,33 @@ def test_meta_round_trips_and_defaults_to_zeros(backend: str, tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_transcript_and_meta_are_saved_independently(
-    backend: str, tmp_path: Path
-) -> None:
-    """Saving meta does not clobber the transcript, and vice versa."""
+def test_entries_and_meta_are_saved_independently(backend: str, tmp_path: Path) -> None:
+    """Saving meta does not clobber the entry log , and vice versa."""
     s = make_store(backend, tmp_path)
-    s.save_run("run-1", config.PROJECT, TRANSCRIPT)
+    seed_run(s, "run-1", config.PROJECT)
     s.save_meta("run-1", store.SessionMeta(tokens_used=99, iterations=3))
 
-    assert s.load_run("run-1") == TRANSCRIPT
+    assert s.load_entries("run-1") == ENTRIES
     assert s.load_meta("run-1").tokens_used == 99
+
+
+def test_sqlite_derives_the_task_from_the_first_user_message(tmp_path: Path) -> None:
+    """The sessions listing shows the task, set once by the first user entry."""
+    s = store.SqliteStore(tmp_path / "agent.db")
+    seed_run(s, "run-1", "/proj")
+    s.append_entry(
+        "run-1",
+        "/proj",
+        {
+            "id": "e3",
+            "parent_id": "e2",
+            "type": "message",
+            "data": {"role": "user", "content": "a later redirect"},
+        },
+    )
+
+    (run,) = s.list_sessions()
+    assert run["task"] == "the task"
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -243,12 +205,12 @@ def test_save_event_is_safe_from_parallel_tool_threads(tmp_path: Path) -> None:
 def test_list_sessions_derives_outcome_and_orders_newest_first(tmp_path: Path) -> None:
     """Sessions come back newest-first, with outcome pulled from their run_end event."""
     s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_run("20260101-000001", "/proj-a", TRANSCRIPT)
+    seed_run(s, "20260101-000001", "/proj-a")
     s.save_meta("20260101-000001", store.SessionMeta(cost_usd=0.02, tokens_used=100))
     s.save_event(
         "20260101-000001", "/proj-a", {"event": "run_end", "outcome": "finished"}
     )
-    s.save_run("20260101-000002", "/proj-b", TRANSCRIPT)  # no run_end yet
+    seed_run(s, "20260101-000002", "/proj-b")  # no run_end yet
 
     runs = s.list_sessions()
 
@@ -262,8 +224,8 @@ def test_list_sessions_derives_outcome_and_orders_newest_first(tmp_path: Path) -
 def test_list_sessions_filters_by_project(tmp_path: Path) -> None:
     """The project filter narrows the listing to one project."""
     s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_run("r1", "/proj-a", TRANSCRIPT)
-    s.save_run("r2", "/proj-b", TRANSCRIPT)
+    seed_run(s, "r1", "/proj-a")
+    seed_run(s, "r2", "/proj-b")
 
     assert [r["session_id"] for r in s.list_sessions(project="/proj-b")] == ["r2"]
 
@@ -271,9 +233,9 @@ def test_list_sessions_filters_by_project(tmp_path: Path) -> None:
 def test_projects_lists_each_distinct_project_once(tmp_path: Path) -> None:
     """projects() returns each project a session touched, sorted, without duplicates."""
     s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_run("r1", "/proj-a", TRANSCRIPT)
-    s.save_run("r2", "/proj-a", TRANSCRIPT)
-    s.save_run("r3", "/proj-b", TRANSCRIPT)
+    seed_run(s, "r1", "/proj-a")
+    seed_run(s, "r2", "/proj-a")
+    seed_run(s, "r3", "/proj-b")
 
     assert s.projects() == ["/proj-a", "/proj-b"]
 
