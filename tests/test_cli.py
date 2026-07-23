@@ -45,6 +45,21 @@ def test_resume_with_a_redirect_message() -> None:
     assert args.resume == "run-1" and args.message == "do Y instead"
 
 
+def test_resume_with_a_fork_point() -> None:
+    """--resume with --at names the entry to fork from."""
+    args = cli.parse_args(["--resume", "run-1", "--at", "abc123"])
+
+    assert args.resume == "run-1" and args.at == "abc123"
+
+
+def test_log_mode_names_a_session() -> None:
+    """--log asks for a session's tree and implies no task or resume."""
+    args = cli.parse_args(["--log", "run-1"])
+
+    assert args.log == "run-1"
+    assert args.task is None and args.message is None
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -52,6 +67,8 @@ def test_resume_with_a_redirect_message() -> None:
         ["a task", "--resume", "r"],  # task and resume are mutually exclusive
         ["-m", "orphan message"],  # --message with neither task nor resume
         ["a task", "-m", "msg"],  # --message alongside a task, not a resume
+        ["a task", "--at", "e1"],  # --at alongside a task, not a resume
+        ["a task", "--log", "r"],  # log is exclusive with a task
     ],
 )
 def test_invalid_combinations_are_rejected(argv: list[str]) -> None:
@@ -150,6 +167,89 @@ def test_main_appends_a_redirect_when_resuming_with_a_message(
 
     (call,) = ran
     assert "do Y instead" in str(call["session"].messages()[-1]["content"])
+
+
+def forked_fixture_run(session_id: str) -> tuple[session.Session, str]:
+    """Seed a session with two answered tool rounds; return it and the mid-point id."""
+    h = session.Session.begin(
+        session_id,
+        store.FileStore(),
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "original task"},
+        ],
+    )
+
+    mid_point: str | None = None
+    for call_id in ("c1", "c2"):
+        h.append_message(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        h.append_message({"role": "tool", "tool_call_id": call_id, "content": "out"})
+        if call_id == "c1":
+            mid_point = h.leaf_id
+
+    assert mid_point is not None
+    return h, mid_point
+
+
+def test_main_forks_at_an_earlier_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_env: Path,
+    ran: list[dict[str, Any]],
+) -> None:
+    """--at moves the leaf, so the agent resumes from the forked content."""
+    _, mid_point = forked_fixture_run("run-x")
+
+    invoke(monkeypatch, "--resume", "run-x", "--at", mid_point, "-m", "try B")
+
+    (call,) = ran
+    messages = call["session"].messages()
+    assert all("c2" not in str(m) for m in messages)  # the second round is off-path
+    assert "try B" in str(messages[-1]["content"])
+    assert trace_events(config.SESSIONS_DIR)[0]["forked_at"] == mid_point
+
+
+def test_main_exits_when_the_fork_point_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """A bad --at is a friendly exit before any model call."""
+    forked_fixture_run("run-x")
+
+    with pytest.raises(SystemExit) as exit_info:
+        invoke(monkeypatch, "--resume", "run-x", "--at", "no-such-entry")
+
+    assert "no-such-entry" in str(exit_info.value)
+    assert ran == []
+
+
+def test_log_prints_the_history_tree_with_ids(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_env: Path,
+    ran: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--log lists every entry with its id, marking the leaf."""
+    h, mid_point = forked_fixture_run("run-x")
+    h.move_to(mid_point)
+    h.append_message({"role": "user", "content": "branch B"})
+
+    invoke(monkeypatch, "--log", "run-x")
+
+    out = capsys.readouterr().out
+    assert mid_point in out
+    assert "branch B" in out
+    assert "<- leaf" in out
+    assert ran == []  # the agent never started
 
 
 def test_main_exits_cleanly_when_the_session_does_not_exist(

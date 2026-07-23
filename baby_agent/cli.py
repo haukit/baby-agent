@@ -12,6 +12,8 @@ class Args:
     task: str | None
     resume: str | None
     message: str | None
+    at: str | None
+    log: str | None
 
 
 def parse_args(argv: list[str]) -> Args:
@@ -22,22 +24,77 @@ def parse_args(argv: list[str]) -> Args:
     mode.add_argument(
         "--resume", metavar="SESSION_ID", help="resume a saved session by id"
     )
+    mode.add_argument("--log", metavar="SESSION_ID", help="print a session's tree")
 
     parser.add_argument(
         "-m", "--message", help="new instruction to inject when resuming"
+    )
+    parser.add_argument(
+        "--at",
+        metavar="ENTRY_ID",
+        help="fork: move the leaf to this entry before resuming",
     )
 
     ns = parser.parse_args(argv)
     if ns.message and not ns.resume:
         parser.error("--message only applies with --resume")
+    if ns.at and not ns.resume:
+        parser.error("--at only applies with --resume")
 
-    return Args(task=ns.task, resume=ns.resume, message=ns.message)
+    return Args(
+        task=ns.task, resume=ns.resume, message=ns.message, at=ns.at, log=ns.log
+    )
+
+
+def _preview(entry: session.Entry) -> str:
+    """One line describing an entry for the --log listing."""
+    if entry.type == session.COMPACTION:
+        return f"compaction: {entry.data.get('summary', '')[:60]}"
+
+    message = entry.data
+    role = str(message.get("role", "?"))
+    calls = message.get("tool_calls", [])
+    if calls:
+        names = ", ".join(tc["function"]["name"] for tc in calls)
+        return f"assistant -> {names}"
+
+    return f"{role}: {str(message.get('content', ''))[:60]}"
+
+
+def print_log(active_store: store.Store, session_id: str) -> None:
+    """Print a session's tree with entry ids, so --at targets can be chosen."""
+    entries = [
+        session.Entry.from_dict(d) for d in active_store.load_entries(session_id)
+    ]
+    leaf_id = session.leaf_of(entries)
+
+    children: dict[str | None, list[session.Entry]] = {}
+    for entry in entries:
+        if entry.type == session.LEAF:
+            continue  # pointer moves are bookkeeping, not positions
+        children.setdefault(entry.parent_id, []).append(entry)
+
+    def walk(parent_id: str | None, depth: int) -> None:
+        """Print a node's children depth-first, indenting each branch level."""
+        for entry in children.get(parent_id, []):
+            marker = "  <- leaf" if entry.id == leaf_id else ""
+            print(f"{'  ' * depth}{entry.id}  {_preview(entry)}{marker}")
+            walk(entry.id, depth + 1)
+
+    walk(None, 0)
 
 
 def main() -> None:
-    """Entry point: start a new session from a task, or resume a saved one."""
+    """Entry point: start a new session, resume or fork a saved one, or print a log."""
     args = parse_args(sys.argv[1:])
     active_store = store.get_store()
+
+    if args.log is not None:
+        try:
+            print_log(active_store, args.log)
+        except LookupError:
+            sys.exit(f"No saved session {args.log!r}.")
+        return
 
     # Check credentials before touching any session: a resume with --at or -m
     # appends persistent entries, which must not happen on a run that cannot start.
@@ -52,6 +109,16 @@ def main() -> None:
             sys.exit(f"No saved session {session_id!r}.")
 
         meta = active_store.load_meta(session_id)
+        if args.at is not None:
+            try:
+                landed = run_session.move_to(args.at)
+            except (LookupError, ValueError) as e:
+                sys.exit(f"Cannot fork at {args.at!r}: {e}")
+            if landed != args.at:
+                print(
+                    f"[leaf snapped from {args.at} to {landed} to keep the context valid]"
+                )
+
         if args.message is not None:
             run_session.append_message(context.redirect_message(args.message))
     else:
@@ -73,6 +140,7 @@ def main() -> None:
         model=config.MODEL,
         resumed=args.resume is not None,
         redirect=args.message,
+        forked_at=args.at,
         # Record how the run was configured, so a trace explains its own behaviour
         # rather than leaving it to be inferred from which commands succeeded.
         sandbox=config.SANDBOX,
@@ -96,7 +164,9 @@ def main() -> None:
         )
 
         print(
-            f'\n[interrupted; resume with: python -m baby_agent --resume {session_id} --message ["optional new instruction"]]'
+            f"\n[interrupted; resume with: python -m baby_agent --resume {session_id} "
+            f'--message ["optional new instruction"], or fork an earlier point with '
+            f"--at ENTRY_ID (ids: --log {session_id})]"
         )
     except Exception as e:
         tracing.emit(
