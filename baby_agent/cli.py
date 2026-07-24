@@ -4,7 +4,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
-from baby_agent import agent, config, context, session, store, tracing
+from baby_agent import agent, config, context, repl, session, store, tracing
 
 
 @dataclass
@@ -19,8 +19,10 @@ class Args:
 def parse_args(argv: list[str]) -> Args:
     parser = argparse.ArgumentParser(prog="baby_agent")
 
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("task", nargs="?", help="task for a new session")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "task", nargs="?", help="task for a one-shot session (omit for the REPL)"
+    )
     mode.add_argument(
         "--resume", metavar="SESSION_ID", help="resume a saved session by id"
     )
@@ -46,52 +48,14 @@ def parse_args(argv: list[str]) -> Args:
     )
 
 
-def _preview(entry: session.Entry) -> str:
-    """One line describing an entry for the --log listing."""
-    if entry.type == session.COMPACTION:
-        return f"compaction: {entry.data.get('summary', '')[:60]}"
-
-    message = entry.data
-    role = str(message.get("role", "?"))
-    calls = message.get("tool_calls", [])
-    if calls:
-        names = ", ".join(tc["function"]["name"] for tc in calls)
-        return f"assistant -> {names}"
-
-    return f"{role}: {str(message.get('content', ''))[:60]}"
-
-
-def print_log(active_store: store.Store, session_id: str) -> None:
-    """Print a session's tree with entry ids, so --at targets can be chosen."""
-    entries = [
-        session.Entry.from_dict(d) for d in active_store.load_entries(session_id)
-    ]
-    leaf_id = session.leaf_of(entries)
-
-    children: dict[str | None, list[session.Entry]] = {}
-    for entry in entries:
-        if entry.type == session.LEAF:
-            continue  # pointer moves are bookkeeping, not positions
-        children.setdefault(entry.parent_id, []).append(entry)
-
-    def walk(parent_id: str | None, depth: int) -> None:
-        """Print a node's children depth-first, indenting each branch level."""
-        for entry in children.get(parent_id, []):
-            marker = "  <- leaf" if entry.id == leaf_id else ""
-            print(f"{'  ' * depth}{entry.id}  {_preview(entry)}{marker}")
-            walk(entry.id, depth + 1)
-
-    walk(None, 0)
-
-
 def main() -> None:
-    """Entry point: start a new session, resume or fork a saved one, or print a log."""
+    """Entry point: one-shot on a task or resume, the REPL otherwise."""
     args = parse_args(sys.argv[1:])
     active_store = store.get_store()
 
     if args.log is not None:
         try:
-            print_log(active_store, args.log)
+            repl.print_log(active_store, args.log)
         except LookupError:
             sys.exit(f"No saved session {args.log!r}.")
         return
@@ -108,7 +72,6 @@ def main() -> None:
         except LookupError:
             sys.exit(f"No saved session {session_id!r}.")
 
-        meta = active_store.load_meta(session_id)
         if args.at is not None:
             try:
                 landed = run_session.move_to(args.at)
@@ -119,21 +82,26 @@ def main() -> None:
                     f"[leaf snapped from {args.at} to {landed} to keep the context valid]"
                 )
 
-        if args.message is not None:
-            run_session.append_message(context.redirect_message(args.message))
-    else:
+        if args.message is None:
+            repl.repl(active_store, run_session)  # resume interactively
+            return
+
+        meta = active_store.load_meta(session_id)
+        run_session.append_message(context.redirect_message(args.message))
+
+    elif args.task is not None:
         session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         memory = active_store.load_memory(config.PROJECT)
         run_session = session.Session.begin(
-            session_id, active_store, context.build_messages(args.task or "", memory)
+            session_id, active_store, context.build_messages(args.task, memory)
         )
         meta = store.SessionMeta()
 
-    trace_path = config.SESSIONS_DIR / f"{session_id}.trace.jsonl"
-    sinks: list[tracing.Sink] = [tracing.JsonlSink(trace_path)]
-    if isinstance(active_store, store.SqliteStore):
-        sinks.append(store.SqliteSink(active_store, session_id, config.PROJECT))
-    tracing.recorder = tracing.Recorder(sinks)
+    else:
+        repl.repl(active_store, None)  # no task, no resume: interactive from scratch
+        return
+
+    repl.install_recorder(active_store, session_id)
     tracing.emit(
         "run_start",
         task=str(run_session.messages()[1].get("content", ""))[:500],
@@ -147,6 +115,7 @@ def main() -> None:
         store_backend=config.STORE_BACKEND,
     )
 
+    trace_path = config.SESSIONS_DIR / f"{session_id}.trace.jsonl"
     shown = (
         trace_path.relative_to(config.WORKDIR)
         if trace_path.is_relative_to(config.WORKDIR)
@@ -177,4 +146,5 @@ def main() -> None:
         )
         raise
     finally:
+        assert tracing.recorder is not None
         print(f"[cost: ${tracing.recorder.cost.total_cost_usd:.4f}]")

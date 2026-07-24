@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,15 +12,17 @@ from baby_agent import agent, cli, config, session, store
 
 def test_module_entrypoint_actually_invokes_main() -> None:
     """`python -m baby_agent` runs the CLI (regression: __main__ must call main)."""
+    env = {k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"}
     result = subprocess.run(
         [sys.executable, "-m", "baby_agent"],
         capture_output=True,
         text=True,
+        env=env,
     )
-    # No task and no --resume: argparse rejects it, which proves main() executed
-    # rather than the module importing and silently exiting.
+    # Without credentials main() exits with its own message, which proves it
+    # executed rather than the module importing and silently doing nothing.
     assert result.returncode != 0
-    assert "usage" in result.stderr.lower()
+    assert "OPENAI_API_KEY" in result.stderr
 
 
 def test_a_bare_task_is_a_new_session() -> None:
@@ -60,10 +63,16 @@ def test_log_mode_names_a_session() -> None:
     assert args.task is None and args.message is None
 
 
+def test_bare_invocation_parses_as_the_repl() -> None:
+    """No task, resume, or log: every mode field is None, selecting the REPL."""
+    args = cli.parse_args([])
+
+    assert args.task is None and args.resume is None and args.log is None
+
+
 @pytest.mark.parametrize(
     "argv",
     [
-        [],  # neither task nor resume (the group is required)
         ["a task", "--resume", "r"],  # task and resume are mutually exclusive
         ["-m", "orphan message"],  # --message with neither task nor resume
         ["a task", "-m", "msg"],  # --message alongside a task, not a resume
@@ -131,7 +140,7 @@ def test_main_starts_a_new_session_seeded_with_project_memory(
 def test_main_resumes_a_saved_session_with_its_lifetime_counters(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """Resuming reloads the transcript and continues the session's counters."""
+    """A one-shot resume reloads the session and continues it counters."""
     saved = store.FileStore()
     transcript: list[Any] = [
         {"role": "system", "content": "sys"},
@@ -142,12 +151,50 @@ def test_main_resumes_a_saved_session_with_its_lifetime_counters(
         "run-x", store.SessionMeta(tokens_used=500, cost_usd=0.02, iterations=4)
     )
 
-    invoke(monkeypatch, "--resume", "run-x")
+    invoke(monkeypatch, "--resume", "run-x", "-m", "carry on")
 
     (call,) = ran
     assert call["session"].id == "run-x"
-    assert call["session"].messages() == transcript
+    assert call["session"].messages()[:2] == transcript
     assert call["meta"].tokens_used == 500 and call["meta"].iterations == 4
+
+
+def test_main_without_arguments_launches_the_repl(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """Bare baby-agent opens the REPL with no session instead of erroring."""
+    opened: list[Any] = []
+    monkeypatch.setattr(
+        cli.repl, "repl", lambda active_store, sess=None: opened.append(sess)
+    )
+
+    invoke(monkeypatch)
+
+    assert opened == [None]
+    assert ran == []  # no one-shot run happened
+
+
+def test_main_resume_without_message_opens_the_repl_in_that_session(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """--resume alone reopens the session interactively rather than running it."""
+    session.Session.begin(
+        "run-x",
+        store.FileStore(),
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "original task"},
+        ],
+    )
+    opened: list[Any] = []
+    monkeypatch.setattr(
+        cli.repl, "repl", lambda active_store, sess: opened.append(sess)
+    )
+
+    invoke(monkeypatch, "--resume", "run-x")
+
+    assert len(opened) == 1 and opened[0].id == "run-x"
+    assert ran == []
 
 
 def test_main_appends_a_redirect_when_resuming_with_a_message(
