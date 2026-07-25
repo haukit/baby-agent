@@ -287,3 +287,30 @@ def test_stats_fold_every_branch_and_compaction() -> None:
     assert stats.tokens_used == 60  # both branches and the compaction count
     assert stats.iterations == 2  # model replies only, not the compaction
     assert stats.cost_usd == pytest.approx(0.003)
+
+
+def test_forking_to_an_instruction_replaces_it() -> None:
+    """Targeting a user message lands on its parent, so a new message is a sibling."""
+    session = fresh_session()
+    append_tool_round(session, "c1")
+    follow_up = session.append_message(
+        cast(Any, {"role": "user", "content": "follow_up A"})
+    )
+    append_tool_round(session, "c2")
+
+    landed = session.move_to(follow_up.id)
+
+    assert landed == follow_up.parent_id  # just before the instruction
+    session.append_message(cast(Any, {"role": "user", "content": "follow_up B"}))
+    contents = [str(m.get("content", "")) for m in session.messages()]
+    assert "follow_up B" in contents
+    assert "follow_up A" not in contents  # replaced, not stacked under
+
+
+def test_forking_at_the_task_is_refused() -> None:
+    """Replacing the task would climb above it; that needs a new session instead."""
+    session = fresh_session()
+    append_tool_round(session, "c1")
+
+    with pytest.raises(ValueError, match="above the task"):
+        session.move_to(session.entries[1].id)

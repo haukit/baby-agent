@@ -282,13 +282,21 @@ class Session:
     def move_to(self, target_id: str) -> str:
         """Move the leaf to an earlier entry, snapping to a valid boundary.
 
-        The move is itself persisted as a leaf entry, so replaying the log will
-        recover the same position. Returns the id where the leaf landed on, which
-        may differ from target_id when snapping trimmed an incomplete tool call unit."""
+        Forking to a user instruction lands on its parent, so the next message
+        replaces the instruction instead of stacking under it. The move is
+        itself persisted as a leaf entry, so replaying the log with recover the
+        same position. Returns the id where the leaf landed, which may differ
+        from target_id when it was a user instruction or inside a tool call unit."""
         if target_id not in self._by_id:
             raise LookupError(target_id)
-        if self._by_id[target_id].type == LEAF:
+        target = self._by_id[target_id]
+        if target.type == LEAF:
             raise ValueError(f"entry {target_id} is a leaf move, not a position")
+
+        if target.type == MESSAGE and target.data.get("role") == "user":
+            target_id = (
+                target.parent_id or target_id
+            )  # user entries always have parents
 
         branch = snap(branch_of(self.entries, target_id))
         if len(branch) < 2:

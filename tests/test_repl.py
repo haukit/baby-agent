@@ -111,9 +111,9 @@ def test_slash_fork_moves_the_leaf_and_grows_a_sibling(
     )
 
     def fork_command() -> str:
-        """Fork back to the task entry, computed after the first run persisted."""
-        task_entry = only_session(store.Store()).entries[1]
-        return f"/fork {task_entry.id}"
+        """Fork at the finish reply, computed after the first run persisted."""
+        finish_reply = only_session(store.Store()).entries[2]
+        return f"/fork {finish_reply.id}"
 
     feed_input(monkeypatch, ["the task", fork_command, "try B instead"])
 

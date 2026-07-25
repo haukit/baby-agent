@@ -39,7 +39,7 @@ point of the sandbox, and its path names the project that the session is filed u
   or a tool result), a compaction summary, or a pointer move; forking just moves the pointer, and every branch
   ever spawned stays replayable.
 - You can fork back to any entry, not just earlier user instructions. This means you can do things like branch from the
-  middle of a tool-use loop.
+  middle of a tool-use loop. Forking to a user instruction lands just before it, so your next message replaces it.
 - Compaction is an entry in the session, not a rewrite of context, so you can fork to an entry before a compaction point
   and regain the full history.
 - The context is rebuilt per LLM call as a deterministic projection, so prompt-cache stability is guaranteed.

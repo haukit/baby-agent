@@ -79,7 +79,7 @@ def main() -> None:
                 sys.exit(f"Cannot fork at {args.at!r}: {e}")
             if landed != args.at:
                 print(
-                    f"[leaf snapped from {args.at} to {landed} to keep the context valid]"
+                    f"[leaf placed at {landed}, the nearest valid position before {args.at}"
                 )
 
         if args.message is None:
