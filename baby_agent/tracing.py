@@ -28,26 +28,12 @@ class JsonlSink:
             f.write(json.dumps(record) + "\n")
 
 
-class CostAggregator:
-    """Sink that keeps a running total of the spend reported by llm_call events."""
-
-    def __init__(self) -> None:
-        """Start the running total at zero."""
-        self.total_cost_usd = 0.0
-
-    def handle(self, record: dict[str, Any]) -> None:
-        """Add an llm_call's cost to the total; ignore every other event."""
-        if record["event"] == "llm_call":
-            self.total_cost_usd += float(record.get("cost_usd") or 0.0)
-
-
 class Recorder:
-    """Fan trace events out to its sinks, timestamping each and totalling cost."""
+    """Fan trace events out to its sinks, timestamping each."""
 
     def __init__(self, sinks: list[Sink]) -> None:
-        """Add the cost aggregator to the front of the given sinks."""
-        self.cost = CostAggregator()
-        self._sinks: list[Sink] = [self.cost, *sinks]
+        """Bind the recorder to its sinks."""
+        self._sinks: list[Sink] = list(sinks)
 
     def emit(self, event: str, **fields: object) -> None:
         """Stamp one event with the time and hand it to every sink."""
@@ -68,8 +54,3 @@ def emit(event: str, **fields: object) -> None:
     """Emit a trace event to the installed recorder, if tracing is active."""
     if recorder is not None:
         recorder.emit(event, **fields)
-
-
-def session_cost() -> float | None:
-    """Total USD the session has spent so far, or None if tracing is off."""
-    return round(recorder.cost.total_cost_usd, 6) if recorder is not None else None

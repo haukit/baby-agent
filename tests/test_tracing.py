@@ -21,16 +21,6 @@ def test_jsonl_sink_writes_one_json_line_per_event(tmp_path: Path) -> None:
     assert json.loads(lines[1])["outcome"] == "finished"
 
 
-def test_cost_aggregator_sums_only_llm_call_spend() -> None:
-    """The aggregator adds up llm_call costs and ignores every other event."""
-    cost = tracing.CostAggregator()
-    cost.handle({"event": "llm_call", "cost_usd": 0.002})
-    cost.handle({"event": "tool_call", "cost_usd": 999})  # not an llm_call: ignored
-    cost.handle({"event": "llm_call", "cost_usd": 0.0005})
-
-    assert cost.total_cost_usd == pytest.approx(0.0025)
-
-
 def test_recorder_timestamps_each_event_and_fans_out_to_every_sink() -> None:
     """A recorder stamps the event with a time and hands it to all of its sinks."""
     seen: list[dict[str, object]] = []
@@ -59,20 +49,6 @@ def test_emit_routes_through_the_installed_recorder(
     tracing.emit("llm_call", cost_usd=0.01)
 
     assert seen[0]["event"] == "llm_call"
-
-
-def test_session_cost_reports_the_recorders_running_total(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """session_cost() reflects the recorder's aggregated spend, and None when off."""
-    monkeypatch.setattr(tracing, "recorder", None)
-    assert tracing.session_cost() is None
-
-    recorder = tracing.Recorder([])
-    recorder.emit("llm_call", cost_usd=0.0025)
-    monkeypatch.setattr(tracing, "recorder", recorder)
-
-    assert tracing.session_cost() == pytest.approx(0.0025)
 
 
 class _CaptureSink:

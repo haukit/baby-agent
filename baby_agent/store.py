@@ -11,22 +11,12 @@ resumed from the workdir its tools are confined to.
 The read side (list_sessions, session_events) scans across projects for the dashboard."""
 
 import json
-from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from baby_agent import config
 from baby_agent.errors import ToolError
-
-
-@dataclass
-class SessionMeta:
-    """Lifetime counters for a session, accumulated across its runs."""
-
-    tokens_used: int = 0
-    cost_usd: float = 0.0
-    iterations: int = 0
 
 
 def slug_of(project: str) -> str:
@@ -101,19 +91,6 @@ class Store:
             raise LookupError(session_id)
 
         return [json.loads(line) for line in path.read_text().splitlines() if line]
-
-    def save_meta(self, session_id: str, meta: SessionMeta) -> None:
-        """Snapshot the session's lifetime counters so the next run continues them."""
-        directory = self._sessions_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / f"{session_id}.meta.json").write_text(json.dumps(asdict(meta)))
-
-    def load_meta(self, session_id: str) -> SessionMeta:
-        """Load a session's counters, or zeros for one saved before metadata existed."""
-        path = self._sessions_dir() / f"{session_id}.meta.json"
-        if not path.is_file():
-            return SessionMeta()
-        return SessionMeta(**json.loads(path.read_text()))
 
     def load_memory(self) -> str:
         """Return the current project's saved memory notes."""
@@ -199,15 +176,7 @@ class Store:
                     for e in self.session_events(slug, session_id)
                     if e["event"] == "run_end"
                 ]
-                meta = (
-                    json.loads(
-                        (
-                            self._sessions_dir(slug) / f"{session_id}.meta.json"
-                        ).read_text()
-                    )
-                    if (self._sessions_dir(slug) / f"{session_id}.meta.json").is_file()
-                    else {}
-                )
+                usages = [e.get("usage") or {} for e in entries]
 
                 sessions.append(
                     {
@@ -215,9 +184,15 @@ class Store:
                         "project": slug,
                         "task": task,
                         "created_at": created_at,
-                        "cost_usd": meta.get("cost_usd", 0.0),
-                        "tokens": meta.get("tokens_used", 0),
-                        "iterations": meta.get("iterations", 0),
+                        "cost_usd": round(
+                            sum(float(u.get("cost_usd", 0.0)) for u in usages), 6
+                        ),
+                        "tokens": sum(int(u.get("total_tokens", 0)) for u in usages),
+                        "iterations": sum(
+                            1
+                            for e in entries
+                            if e["type"] == "message" and e.get("usage")
+                        ),
                         "outcome": ends[-1]["data"].get("outcome") if ends else None,
                     }
                 )

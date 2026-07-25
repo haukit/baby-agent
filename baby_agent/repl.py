@@ -83,7 +83,6 @@ def _run_turn(
     else:
         sess.append_message({"role": "user", "content": line})
 
-    meta = active_store.load_meta(sess.id)
     tracing.emit(
         "run_start",
         task=line[:500],
@@ -95,12 +94,12 @@ def _run_turn(
     )
 
     try:
-        print(f"\n{agent.run_agent(sess, meta)}")
+        print(f"\n{agent.run_agent(sess)}")
     except KeyboardInterrupt:
-        tracing.emit("run_end", outcome="interrupted", cost_usd=tracing.session_cost())
+        tracing.emit("run_end", outcome="interrupted", cost_usd=sess.stats().cost_usd)
         print("\n[run interrupted]")
 
-    print(f"[session cost: ${tracing.session_cost() or 0.0:.4f}]")
+    print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
 
     return sess
 
@@ -123,10 +122,10 @@ def _dispatch(
         print_log(active_store, sess.id)
     elif command == "/cost":
         assert sess is not None
-        meta = active_store.load_meta(sess.id)
+        stats = sess.stats()
         print(
-            f"[session {sess.id}: ${meta.cost_usd:.4f}, "
-            f"{meta.tokens_used} tokens, {meta.iterations} iterations]"
+            f"[session {sess.id}: ${stats.cost_usd:.4f}, "
+            f"{stats.tokens_used} tokens, {stats.iterations} iterations]"
         )
     elif command == "/fork":
         assert sess is not None

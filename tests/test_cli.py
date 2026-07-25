@@ -99,8 +99,8 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Replace the agent loop, recording what main handed it."""
     calls: list[dict[str, Any]] = []
 
-    def fake_run_agent(run_session: Any, meta: Any = None) -> str:
-        calls.append({"session": run_session, "meta": meta})
+    def fake_run_agent(run_session: Any) -> str:
+        calls.append({"session": run_session})
         return "stub answer"
 
     monkeypatch.setattr(agent, "run_agent", fake_run_agent)
@@ -122,7 +122,7 @@ def trace_events() -> list[dict[str, Any]]:
 def test_main_starts_a_new_session_seeded_with_project_memory(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """A new session seeds [system, task], folds in memory, and starts from zero counters."""
+    """A new session seeds [system, task] and folds the project memory in."""
     store.Store().remember("the user prefers tabs")
 
     invoke(monkeypatch, "do the thing")
@@ -132,30 +132,25 @@ def test_main_starts_a_new_session_seeded_with_project_memory(
     assert len(messages) == 2
     assert messages[1] == {"role": "user", "content": "do the thing"}
     assert "the user prefers tabs" in str(messages[0]["content"])
-    assert call["meta"] == store.SessionMeta()  # a fresh session starts unmetered
     assert isinstance(call["session"].store, store.Store)
 
 
-def test_main_resumes_a_saved_session_with_its_lifetime_counters(
+def test_main_resumes_a_saved_session(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
-    """A one-shot resume reloads the session and continues it counters."""
+    """A one-shot resume reloads the session and appends the new instruction."""
     saved = store.Store()
     transcript: list[Any] = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "original task"},
     ]
     session.Session.begin("run-x", saved, transcript)
-    saved.save_meta(
-        "run-x", store.SessionMeta(tokens_used=500, cost_usd=0.02, iterations=4)
-    )
 
     invoke(monkeypatch, "--resume", "run-x", "-m", "carry on")
 
     (call,) = ran
     assert call["session"].id == "run-x"
     assert call["session"].messages()[:2] == transcript
-    assert call["meta"].tokens_used == 500 and call["meta"].iterations == 4
 
 
 def test_main_without_arguments_launches_the_repl(

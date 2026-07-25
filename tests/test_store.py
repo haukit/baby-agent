@@ -74,20 +74,6 @@ def test_sessions_of_different_projects_stay_apart(
         s.load_entries("run-1")
 
 
-def test_meta_round_trips_and_defaults_to_zeros() -> None:
-    """Counters persist, and an unmetered session reads back as zeros."""
-    s = store.Store()
-    assert s.load_meta("run-1") == store.SessionMeta()
-
-    s.save_meta(
-        "run-1", store.SessionMeta(tokens_used=120, cost_usd=0.0034, iterations=5)
-    )
-
-    assert s.load_meta("run-1") == store.SessionMeta(
-        tokens_used=120, cost_usd=0.0034, iterations=5
-    )
-
-
 def test_memory_round_trips_and_dedupes() -> None:
     """A note is saved once per project, returned by load_memory, not duplicated."""
     s = store.Store()
@@ -132,7 +118,16 @@ def test_list_sessions_folds_task_meta_and_outcome() -> None:
     """The listing derives task, counters, creation time, and outcome from files."""
     s = store.Store()
     seed_session(s, "20260101-000001")
-    s.save_meta("20260101-000001", store.SessionMeta(cost_usd=0.02, tokens_used=100))
+    s.append_entry(
+        "20260101-000001",
+        {
+            "id": "e3",
+            "parent_id": "e2",
+            "type": "message",
+            "data": {"role": "assistant", "content": "hi"},
+            "usage": {"total_tokens": 100, "cost_usd": 0.02},
+        },
+    )
     write_trace(
         s, "20260101-000001", [{"ts": "t0", "event": "run_end", "outcome": "finished"}]
     )
@@ -144,6 +139,7 @@ def test_list_sessions_folds_task_meta_and_outcome() -> None:
     finished = sessions[1]
     assert finished["task"] == "the task"
     assert finished["outcome"] == "finished" and finished["cost_usd"] == 0.02
+    assert finished["tokens"] == 100 and finished["iterations"] == 1
     assert finished["created_at"] == "2026-01-01T00:00:01"
     assert sessions[0]["outcome"] is None  # no run_end event to derive from
 

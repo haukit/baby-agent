@@ -68,13 +68,13 @@ def main() -> None:
     if args.resume is not None:
         session_id = args.resume
         try:
-            run_session = session.Session.load(session_id, active_store)
+            sess = session.Session.load(session_id, active_store)
         except LookupError:
             sys.exit(f"No saved session {session_id!r}.")
 
         if args.at is not None:
             try:
-                landed = run_session.move_to(args.at)
+                landed = sess.move_to(args.at)
             except (LookupError, ValueError) as e:
                 sys.exit(f"Cannot fork at {args.at!r}: {e}")
             if landed != args.at:
@@ -83,19 +83,17 @@ def main() -> None:
                 )
 
         if args.message is None:
-            repl.repl(active_store, run_session)  # resume interactively
+            repl.repl(active_store, sess)  # resume interactively
             return
 
-        meta = active_store.load_meta(session_id)
-        run_session.append_message(context.redirect_message(args.message))
+        sess.append_message(context.redirect_message(args.message))
 
     elif args.task is not None:
         session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         memory = active_store.load_memory()
-        run_session = session.Session.begin(
+        sess = session.Session.begin(
             session_id, active_store, context.build_messages(args.task, memory)
         )
-        meta = store.SessionMeta()
 
     else:
         repl.repl(active_store, None)  # no task, no resume: interactive from scratch
@@ -104,7 +102,7 @@ def main() -> None:
     repl.install_recorder(active_store, session_id)
     tracing.emit(
         "run_start",
-        task=str(run_session.messages()[1].get("content", ""))[:500],
+        task=str(sess.messages()[1].get("content", ""))[:500],
         model=config.MODEL,
         resumed=args.resume is not None,
         redirect=args.message,
@@ -117,12 +115,12 @@ def main() -> None:
     print(f"[session {session_id}]; trace: {active_store.trace_path(session_id)}")
 
     try:
-        print(f"\n{agent.run_agent(run_session, meta)}")
+        print(f"\n{agent.run_agent(sess)}")
     except KeyboardInterrupt:
         tracing.emit(
             "run_end",
             outcome="interrupted",
-            cost_usd=tracing.session_cost(),
+            cost_usd=sess.stats().cost_usd,
         )
 
         print(
@@ -135,9 +133,8 @@ def main() -> None:
             "run_end",
             outcome="crashed",
             error=repr(e),
-            cost_usd=tracing.session_cost(),
+            cost_usd=sess.stats().cost_usd,
         )
         raise
     finally:
-        assert tracing.recorder is not None
-        print(f"[cost: ${tracing.recorder.cost.total_cost_usd:.4f}]")
+        print(f"[session cost: ${sess.stats().cost_usd:.4f}]")

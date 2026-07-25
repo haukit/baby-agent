@@ -6,29 +6,20 @@ from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageParam
 
 from baby_agent import config, context, llm, tools, tracing
 from baby_agent.session import Session
-from baby_agent.store import SessionMeta
 
 
 class Run:
     """One invocation's mutable state over a session, driven by run_agent."""
 
-    def __init__(
-        self,
-        session: Session,
-        meta: SessionMeta | None = None,
-    ) -> None:
-        """Bind to the session, resuming counters from its earlier runs."""
-        meta = meta or SessionMeta()
-
+    def __init__(self, session: Session) -> None:
+        """Bind to the session with fresh counters; lifetime totals live on it."""
         self.session = session
 
         self.client = OpenAI(max_retries=0)
 
-        self.tokens_used = meta.tokens_used
-        self.iterations = meta.iterations
-        self._tokens_at_start = meta.tokens_used
-        if tracing.recorder is not None:
-            tracing.recorder.cost.total_cost_usd = meta.cost_usd
+        self.tokens_used = 0
+        self.iterations = 0
+        self.cost_usd = 0.0
 
         self.forcing_finish = False
         self._last_usage: Any = None
@@ -39,8 +30,8 @@ class Run:
         return self.session.messages()
 
     def over_budget(self) -> bool:
-        """True once the invocation has spent its total budget (fresh on each resume)."""
-        return self.tokens_used - self._tokens_at_start > config.TOKEN_BUDGET
+        """True once this run has spent its token budget (each run gets its own)."""
+        return self.tokens_used > config.TOKEN_BUDGET
 
     def advance(self) -> ChatCompletionMessage:
         """Make one model call, record cost, append the reply, and return it."""
@@ -55,16 +46,19 @@ class Run:
         )
         self._last_usage = resp.usage
 
-        if resp.usage:
-            self.tokens_used += resp.usage.total_tokens
-
         message = resp.choices[0].message
-        self.session.append_message(
-            llm.to_assistant_param(message),
-            usage=llm.usage_of(resp.usage, config.MODEL),
-        )
+        self._record(message, resp.usage)
 
         return message
+
+    def _record(self, message: ChatCompletionMessage, usage: Any) -> None:
+        """Append the reply with its usage, and meter it against this run."""
+        entry_usage = llm.usage_of(usage, config.MODEL)
+        if entry_usage is not None:
+            self.tokens_used += entry_usage["total_tokens"]
+            self.cost_usd += entry_usage["cost_usd"]
+
+        self.session.append_message(llm.to_assistant_param(message), usage=entry_usage)
 
     def handle_free_text(self, message: ChatCompletionMessage) -> str | None:
         """After a prose reply, force one finish call; accept prose if already forced."""
@@ -145,43 +139,25 @@ class Run:
         # Persist the final answer like any other reply: the log stays complete
         # and the call's cost is counted in the session's stats.
         message = resp.choices[0].message
-        self.session.append_message(
-            llm.to_assistant_param(message),
-            usage=llm.usage_of(resp.usage, config.MODEL),
-        )
+        self._record(message, resp.usage)
 
         return message.content or ""
 
-    def save_meta(self) -> None:
-        """Persist the session's lifetime counters (entries persist as they append)."""
-        self.session.store.save_meta(
-            self.session.id,
-            SessionMeta(
-                tokens_used=self.tokens_used,
-                cost_usd=tracing.session_cost() or 0.0,
-                iterations=self.iterations,
-            ),
-        )
-
 
 def _trace_end(run: Run, outcome: str) -> None:
-    """Persist final counters and emit the run_end event with them."""
-    run.save_meta()
+    """Emit the run_end event with this run's own spend and outcome."""
     tracing.emit(
         "run_end",
         outcome=outcome,
         iterations=run.iterations,
         tokens_used=run.tokens_used,
-        cost_usd=tracing.session_cost(),
+        cost_usd=round(run.cost_usd, 6),
     )
 
 
-def run_agent(
-    session: Session,
-    meta: SessionMeta | None = None,
-) -> str:
+def run_agent(session: Session) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
-    run = Run(session, meta)
+    run = Run(session)
     tools.use_store(session.store)  # bind remember to this session's store
 
     for _ in range(config.MAX_ITERATIONS):
