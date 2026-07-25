@@ -51,9 +51,9 @@ This mode skips baby-agent's normal command allowlist and path jail because the 
 boundary for the benchmark task. The agent is therefore free to work throughout the container without weakening
 isolation from the host machine.
 
-baby-agent writes its normal run database and logs into Harbor's mounted log directory.
+baby-agent writes its normal data directory (session entry logs and traces) into Harbor's mounted log directory.
 Harbor automatically synchronizes that directory back to the host after the trial.
-After the run, the adapter reads token counts, model-call count, and cost from the run's own SQLite database and reports
+After the run, the adapter totals token counts, model-call count, and cost from the trial's trace files and reports
 those values back through Harbor's `AgentContext`.
 
 ## Running the benchmark
@@ -97,7 +97,7 @@ TASKS=(
   -i nginx-request-logging
   -i kv-store-grpc
 )
-  
+
 harbor run \
   -d terminal-bench@2.0 \
   -a mini-swe-agent \
@@ -128,7 +128,7 @@ harbor run \
 
 Run the compare module after the jobs have completed to compare agent performance:
 
-```zsh
+```bash
 uv run python bench/compare.py \
   tb2-mini-swe-agent-gpt-5-nano \
   tb2-terminus-2-gpt-5-nano \
