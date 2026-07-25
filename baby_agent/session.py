@@ -104,7 +104,7 @@ def snap(branch: list[Entry]) -> list[Entry]:
             and branch[index].type == MESSAGE
             and branch[index].data.get("role") == "tool"
         ):
-            answered.add(branch[index].data.get("tool_call_id"))
+            answered.add(str(branch[index].data.get("tool_call_id")))
             index -= 1
 
         if index < 0:
@@ -253,7 +253,7 @@ class Session:
 
         landed = branch[-1].id
         move = Entry(
-            new_id(self._by_id[target_id].id),
+            new_id(self._by_id),
             self._leaf_id,
             LEAF,
             {"target_id": landed},

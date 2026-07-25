@@ -43,7 +43,7 @@ def only_session(active_store: store.FileStore) -> session.Session:
 
 
 def test_first_message_creates_a_session_and_runs_it(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[[str]]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The first prompt seeds [system, task] and drives one run to finish."""
     install(monkeypatch, ScriptedClient([finish("c1", "did it")]))
@@ -80,7 +80,7 @@ def test_follow_up_messages_continue_the_same_session(
 
 
 def test_slash_commands_without_a_session_are_friendly(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[[str]]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """/log before any message explains itself instead of crashing."""
     feed_input(monkeypatch, ["/log", "/quit"])
