@@ -2,15 +2,15 @@ import json
 from typing import Any
 
 from openai import OpenAI
-from openai.types.chat import ChatCompletionMessage
+from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageParam
 
 from baby_agent import config, context, llm, tools, tracing
 from baby_agent.session import Session
 from baby_agent.store import SessionMeta
 
 
-class AgentLoop:
-    """Mutable state for one run, advanced a turn at a time by run_agent."""
+class Run:
+    """One invocation's mutable state over a session, driven by run_agent."""
 
     def __init__(
         self,
@@ -34,7 +34,7 @@ class AgentLoop:
         self._last_usage: Any = None
 
     @property
-    def messages(self) -> list[ChatCompletionMessage]:
+    def messages(self) -> list[ChatCompletionMessageParam]:
         """The context, built fresh from the session on each access."""
         return self.session.messages()
 
@@ -153,14 +153,14 @@ class AgentLoop:
         )
 
 
-def _trace_end(loop: AgentLoop, outcome: str) -> None:
+def _trace_end(run: Run, outcome: str) -> None:
     """Persist final counters and emit the run_end event with them."""
-    loop.save_meta()
+    run.save_meta()
     tracing.emit(
         "run_end",
         outcome=outcome,
-        iterations=loop.iterations,
-        tokens_used=loop.tokens_used,
+        iterations=run.iterations,
+        tokens_used=run.tokens_used,
         cost_usd=tracing.session_cost(),
     )
 
@@ -170,32 +170,32 @@ def run_agent(
     meta: SessionMeta | None = None,
 ) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
-    loop = AgentLoop(session, meta)
+    run = Run(session, meta)
     tools.use_store(session.store, session.id)  # bind remember to this run
 
     for _ in range(config.MAX_ITERATIONS):
-        if loop.over_budget():
-            answer = loop.wrap_up(f"token budget {config.TOKEN_BUDGET} exhausted")
-            _trace_end(loop, "token_budget")
+        if run.over_budget():
+            answer = run.wrap_up(f"token budget {config.TOKEN_BUDGET} exhausted")
+            _trace_end(run, "token_budget")
             return answer
 
-        message = loop.advance()
+        message = run.advance()
 
         if not message.tool_calls:
-            answer = loop.handle_free_text(message)
+            answer = run.handle_free_text(message)
             if answer is not None:
-                _trace_end(loop, "free_text")
+                _trace_end(run, "free_text")
                 return answer
             continue
 
-        summary = loop.run_tools(message)
+        summary = run.run_tools(message)
         if summary is not None:
-            _trace_end(loop, "finished")
+            _trace_end(run, "finished")
             return summary
 
-        loop.maybe_compact()
+        run.maybe_compact()
 
-    answer = loop.wrap_up(f"iteration limit ({config.MAX_ITERATIONS}) reached")
-    _trace_end(loop, "iteration_limit")
+    answer = run.wrap_up(f"iteration limit ({config.MAX_ITERATIONS}) reached")
+    _trace_end(run, "iteration_limit")
 
     return answer

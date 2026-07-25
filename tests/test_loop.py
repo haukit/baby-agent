@@ -220,13 +220,13 @@ def test_a_resumed_session_seeds_its_lifetime_counters(
     recorder = tracing.Recorder([])
     monkeypatch.setattr(tracing, "recorder", recorder)
 
-    loop = agent.AgentLoop(
+    run = agent.Run(
         seed("run-seed"),
         store.SessionMeta(tokens_used=200, cost_usd=0.01, iterations=4),
     )
 
-    assert loop.tokens_used == 200
-    assert loop.iterations == 4
+    assert run.tokens_used == 200
+    assert run.iterations == 4
     assert recorder.cost.total_cost_usd == 0.01
 
 
@@ -237,12 +237,12 @@ def test_a_resumed_run_gets_a_fresh_token_budget(
     monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
     monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
 
-    loop = agent.AgentLoop(seed("run-fresh"), store.SessionMeta(tokens_used=10_000))
+    run = agent.Run(seed("run-fresh"), store.SessionMeta(tokens_used=10_000))
 
-    assert not loop.over_budget()  # prior spend does not count against this leg
+    assert not run.over_budget()  # prior spend does not count against this leg
 
-    loop.tokens_used += 60  # spend past the budget within this invocation
-    assert loop.over_budget()
+    run.tokens_used += 60  # spend past the budget within this invocation
+    assert run.over_budget()
 
 
 def test_finished_run_persists_its_lifetime_counters(
