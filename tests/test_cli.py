@@ -90,7 +90,6 @@ def test_invalid_combinations_are_rejected(argv: list[str]) -> None:
 def cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A runnable CLI environment: temp workdir, an API key, no real model calls."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
-    monkeypatch.setattr(config, "SESSIONS_DIR", tmp_path / ".agent-sessions")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     return tmp_path
 
@@ -114,9 +113,9 @@ def invoke(monkeypatch: pytest.MonkeyPatch, *argv: str) -> None:
     cli.main()
 
 
-def trace_events(runs_dir: Path) -> list[dict[str, Any]]:
+def trace_events() -> list[dict[str, Any]]:
     """Read every event from the single trace file a session produced."""
-    (path,) = runs_dir.glob("*.trace.jsonl")
+    (path,) = (config.DATA_DIR / "sessions").glob("*/*.trace.jsonl")
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
@@ -124,7 +123,7 @@ def test_main_starts_a_new_session_seeded_with_project_memory(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
     """A new session seeds [system, task], folds in memory, and starts from zero counters."""
-    store.FileStore().remember("the user prefers tabs", config.PROJECT, "earlier-run")
+    store.Store().remember("the user prefers tabs")
 
     invoke(monkeypatch, "do the thing")
 
@@ -134,14 +133,14 @@ def test_main_starts_a_new_session_seeded_with_project_memory(
     assert messages[1] == {"role": "user", "content": "do the thing"}
     assert "the user prefers tabs" in str(messages[0]["content"])
     assert call["meta"] == store.SessionMeta()  # a fresh session starts unmetered
-    assert isinstance(call["session"].store, store.FileStore)
+    assert isinstance(call["session"].store, store.Store)
 
 
 def test_main_resumes_a_saved_session_with_its_lifetime_counters(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
     """A one-shot resume reloads the session and continues it counters."""
-    saved = store.FileStore()
+    saved = store.Store()
     transcript: list[Any] = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "original task"},
@@ -180,7 +179,7 @@ def test_main_resume_without_message_opens_the_repl_in_that_session(
     """--resume alone reopens the session interactively rather than running it."""
     session.Session.begin(
         "run-x",
-        store.FileStore(),
+        store.Store(),
         [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "original task"},
@@ -203,7 +202,7 @@ def test_main_appends_a_redirect_when_resuming_with_a_message(
     """-m on a resume appends the new instruction to the reloaded transcript."""
     session.Session.begin(
         "run-x",
-        store.FileStore(),
+        store.Store(),
         [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "original task"},
@@ -220,7 +219,7 @@ def forked_fixture_run(session_id: str) -> tuple[session.Session, str]:
     """Seed a session with two answered tool rounds; return it and the mid-point id."""
     h = session.Session.begin(
         session_id,
-        store.FileStore(),
+        store.Store(),
         [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "original task"},
@@ -263,7 +262,7 @@ def test_main_forks_at_an_earlier_entry(
     messages = call["session"].messages()
     assert all("c2" not in str(m) for m in messages)  # the second round is off-path
     assert "try B" in str(messages[-1]["content"])
-    assert trace_events(config.SESSIONS_DIR)[0]["forked_at"] == mid_point
+    assert trace_events()[0]["forked_at"] == mid_point
 
 
 def test_main_exits_when_the_fork_point_is_unknown(
@@ -323,31 +322,18 @@ def test_main_exits_when_the_api_key_is_missing(
     assert ran == []
 
 
-def test_main_survives_a_trace_directory_outside_the_workdir(
-    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
-) -> None:
-    """Printing the trace path must not assume it sits inside the workdir."""
-    outside = cli_env.parent / "harbor-logs"
-    monkeypatch.setattr(config, "SESSIONS_DIR", outside)
-
-    invoke(monkeypatch, "do the thing")
-
-    assert trace_events(outside)[0]["event"] == "run_start"
-
-
 def test_main_writes_a_trace_file_opening_with_run_start(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
     """Every session leaves a JSONL trace whose first event describes the run."""
     invoke(monkeypatch, "do the thing")
 
-    first = trace_events(config.SESSIONS_DIR)[0]
+    first = trace_events()[0]
     assert first["event"] == "run_start"
     assert first["task"] == "do the thing"
     assert first["resumed"] is False
     # The run records its own configuration, so a trace is self-describing.
     assert first["sandbox"] == "off"
-    assert first["store_backend"] == "file"
 
 
 def test_run_start_records_the_sandbox_mode_in_use(
@@ -358,21 +344,7 @@ def test_run_start_records_the_sandbox_mode_in_use(
 
     invoke(monkeypatch, "do the thing")
 
-    assert trace_events(config.SESSIONS_DIR)[0]["sandbox"] == "docker"
-
-
-def test_main_mirrors_events_into_sqlite_when_that_backend_is_active(
-    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
-) -> None:
-    """The SQLite backend adds a second sink, so events also land in the database."""
-    monkeypatch.setattr(config, "STORE_BACKEND", "sqlite")
-    monkeypatch.setattr(config, "DB_PATH", cli_env / "agent.db")
-
-    invoke(monkeypatch, "do the thing")
-
-    (call,) = ran
-    events = store.SqliteStore(cli_env / "agent.db").session_events(call["session"].id)
-    assert [e["event"] for e in events] == ["run_start"]
+    assert trace_events()[0]["sandbox"] == "docker"
 
 
 def test_main_records_an_interrupted_run_without_crashing(
@@ -387,7 +359,7 @@ def test_main_records_an_interrupted_run_without_crashing(
 
     invoke(monkeypatch, "do the thing")  # must not propagate
 
-    end = trace_events(config.SESSIONS_DIR)[-1]
+    end = trace_events()[-1]
     assert end["event"] == "run_end" and end["outcome"] == "interrupted"
 
 
@@ -404,6 +376,6 @@ def test_main_records_a_crash_and_reraises_it(
     with pytest.raises(RuntimeError, match="wheels came off"):
         invoke(monkeypatch, "do the thing")
 
-    end = trace_events(config.SESSIONS_DIR)[-1]
+    end = trace_events()[-1]
     assert end["event"] == "run_end" and end["outcome"] == "crashed"
     assert "wheels came off" in end["error"]

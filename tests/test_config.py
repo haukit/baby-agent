@@ -24,33 +24,32 @@ def reimport_config() -> ModuleType:
     return probe
 
 
-def test_db_path_defaults_to_platform_data_dir(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without the override the central DB stays where every existing run lives."""
-    monkeypatch.delenv("AGENT_DB_PATH", raising=False)
+def test_agent_data_dir_defaults_to_platform_data_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the override every session lands in the per-user data directory."""
+    monkeypatch.delenv("AGENT_DATA_DIR", raising=False)
 
-    db_path = reimport_config().DB_PATH
-
-    assert db_path.name == "agent.db"
-    assert "baby-agent" in str(db_path)
+    assert "baby-agent" in str(reimport_config().DATA_DIR)
 
 
-def test_agent_db_path_overrides_the_central_db(
+def test_agent_data_dir_overrides_the_data_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """AGENT_DB_PATH points runs at another database, keeping bench runs separate."""
-    override = tmp_path / "bench" / "bench.db"
-    monkeypatch.setenv("AGENT_DB_PATH", str(override))
+    """AGENT_DATA_DIR redirects everything, keeping bench runs out of history."""
+    override = tmp_path / "bench-data"
+    monkeypatch.setenv("AGENT_DATA_DIR", str(override))
 
-    assert reimport_config().DB_PATH == override
+    assert reimport_config().DATA_DIR == override
 
 
-def test_blank_agent_db_path_falls_back_to_the_default(
+def test_blank_agent_data_dir_falls_back_to_the_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An empty override is treated as unset rather than as the current directory."""
-    monkeypatch.setenv("AGENT_DB_PATH", "")
+    monkeypatch.setenv("AGENT_DATA_DIR", "")
 
-    assert reimport_config().DB_PATH.name == "agent.db"
+    assert "baby-agent" in str(reimport_config().DATA_DIR)
 
 
 def test_token_budget_defaults_to_the_interactive_limit(
@@ -149,30 +148,3 @@ def test_a_malformed_loop_limit_fails_fast(
 
     with pytest.raises(ValueError):
         reimport_config()
-
-
-def test_runs_dir_defaults_to_the_working_directory(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Without the override traces stay inside the project."""
-    monkeypatch.delenv("AGENT_SESSIONS_DIR", raising=False)
-
-    assert reimport_config().SESSIONS_DIR.name == ".agent-sessions"
-
-
-def test_agent_runs_dir_moves_traces_out_of_the_workspace(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """For benchmark runs where we do not want traces polluting the task workspace."""
-    monkeypatch.setenv("AGENT_SESSIONS_DIR", str(tmp_path / "logs"))
-
-    assert reimport_config().SESSIONS_DIR == tmp_path / "logs"
-
-
-def test_blank_runs_dir_falls_back_to_the_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An empty override is treated as unset rather than as the current directory."""
-    monkeypatch.setenv("AGENT_SESSIONS_DIR", "")
-
-    assert reimport_config().SESSIONS_DIR.name == ".agent-sessions"

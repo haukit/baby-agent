@@ -62,12 +62,9 @@ def print_log(active_store: store.Store, session_id: str) -> None:
 
 
 def install_recorder(active_store: store.Store, session_id: str) -> None:
-    """Route trace events to the session's trace file (and DB when SQLite)."""
-    trace_path = config.SESSIONS_DIR / f"{session_id}.trace.jsonl"
-    sinks: list[tracing.Sink] = [tracing.JsonlSink(trace_path)]
-    if isinstance(active_store, store.SqliteStore):
-        sinks.append(store.SqliteSink(active_store, session_id, config.PROJECT))
-    tracing.recorder = tracing.Recorder(sinks)
+    """Route trace events to the session's trace file."""
+    trace_path = active_store.trace_path(session_id)
+    tracing.recorder = tracing.Recorder([tracing.JsonlSink(trace_path)])
 
 
 def _run_turn(
@@ -77,7 +74,7 @@ def _run_turn(
     first = sess is None
     if sess is None:
         session_id = datetime.today().strftime("%Y%m%d-%H%M%S")
-        memory = active_store.load_memory(config.PROJECT)
+        memory = active_store.load_memory()
         sess = session.Session.begin(
             session_id, active_store, context.build_messages(line, memory)
         )
@@ -95,7 +92,6 @@ def _run_turn(
         redirect=None,
         forked_at=None,
         sandbox=config.SANDBOX,
-        store_backend=config.STORE_BACKEND,
     )
 
     try:

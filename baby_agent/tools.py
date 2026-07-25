@@ -13,7 +13,7 @@ from openai.types.chat import ChatCompletionFunctionToolParam
 
 from baby_agent import config, sandbox, tracing
 from baby_agent.errors import ToolError
-from baby_agent.store import Store, get_store
+from baby_agent.store import Store
 
 # The advertised contract of run_shell depends on where commands execute: both
 # contained modes allow full shell syntax with no allowlist.
@@ -322,22 +322,21 @@ def _run_local(command: str) -> subprocess.CompletedProcess[str]:
         ) from None
 
 
-# The active session's store and id, so the stateless remember tool can reach them.
+# The active session's store, so the stateless remember tool can reach them.
 # Set by run_agent for the run's lifetime; falls back to a fresh store if unset.
 _store: Store | None = None
-_session_id: str = ""
 
 
-def use_store(store: Store, session_id: str) -> None:
+def use_store(store: Store) -> None:
     """Point the remember tool at the active session's store."""
-    global _store, _session_id
-    _store, _session_id = store, session_id
+    global _store
+    _store = store
 
 
 def remember(note: str) -> str:
     """Save a durable fact to this project's memory via the active store."""
-    active = _store if _store is not None else get_store()
-    result = active.remember(note, config.PROJECT, _session_id)
+    active = _store if _store is not None else Store()
+    result = active.remember(note)
     tracing.emit("remember", note=note, duplicate=result.startswith("Already"))
     return result
 

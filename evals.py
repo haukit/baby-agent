@@ -121,12 +121,12 @@ def run_case(case: EvalCase) -> RunResult:
 
     events: list[dict[str, Any]] = []
     transcript: list[dict[str, Any]] = []
-    traces = sorted(workdir.glob(".agent-sessions/*.trace.jsonl"))
+    traces = sorted(workdir.glob("agent-data/sessions/*/*.trace.jsonl"))
 
     if traces:
         events = [json.loads(line) for line in traces[-1].read_text().splitlines()]
 
-    logs = sorted(workdir.glob(".agent-sessions/*.entries.jsonl"))
+    logs = sorted(workdir.glob("agent-data/sessions/*/*.entries.jsonl"))
     if logs:
         entries = [
             session.Entry.from_dict(json.loads(line))

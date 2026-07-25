@@ -1,9 +1,9 @@
-"""A Streamlit dashboard over the central agent database.
+"""A Streamlit dashboard over all agent sessions.
 
 Run it with:  uv run --group dashboard streamlit run dashboard.py
 
-Only the SQLite backend is browsable (the file backend keeps sessions per-workdir).
-All querying lives on SqliteStore; this module is just presentation.
+It reads the central data directory by folding session files on demand.
+All reading lives on Store; this module is just presentation.
 """
 
 from datetime import date, timedelta
@@ -12,21 +12,22 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from baby_agent import config, store
+from baby_agent import store
 
 
-@st.cache_resource
-def open_store() -> store.SqliteStore:
-    """Open the central database once and reuse it across reruns."""
-    return store.SqliteStore(config.DB_PATH)
+def open_store() -> store.Store:
+    """The store over the central data directory.."""
+    return store.Store()
 
 
-def sidebar_filters(db: store.SqliteStore) -> tuple[str | None, str | None, str | None]:
+def sidebar_filters(
+    active_store: store.Store,
+) -> tuple[str | None, str | None, str | None]:
     """Render the project and date-range controls; return the chosen filters."""
     with st.sidebar:
         st.header("Filters")
 
-        choices = ["All projects", *db.projects()]
+        choices = ["All projects", *active_store.projects()]
         picked = st.selectbox("Project", choices)
         project = None if picked == "All projects" else picked
 
@@ -77,14 +78,15 @@ def overview(sessions: list[dict[str, Any]]) -> None:
     )
 
 
-def session_detail(db: store.SqliteStore, sessions: list[dict[str, Any]]) -> None:
+def session_detail(active_store: store.Store, sessions: list[dict[str, Any]]) -> None:
     """A timeline of the selected session's events, payloads expanded into columns."""
     st.subheader("Session detail")
     if not sessions:
         return
 
     session_id = st.selectbox("Inspect a session", [s["session_id"] for s in sessions])
-    events = db.session_events(str(session_id))
+    picked = next(s for s in sessions if s["session_id"] == session_id)
+    events = active_store.session_events(picked["project"], str(session_id))
     st.caption(f"{len(events)} events")
     st.dataframe(
         pd.DataFrame(
@@ -100,12 +102,12 @@ def main() -> None:
     st.set_page_config(page_title="baby-agent sessions", layout="wide")
     st.title("baby-agent")
 
-    db = open_store()
-    project, since, until = sidebar_filters(db)
-    sessions = db.list_sessions(project=project, since=since, until=until)
+    active_store = open_store()
+    project, since, until = sidebar_filters(active_store)
+    sessions = active_store.list_sessions(project=project, since=since, until=until)
 
     overview(sessions)
-    session_detail(db, sessions)
+    session_detail(active_store, sessions)
 
 
 if __name__ == "__main__":

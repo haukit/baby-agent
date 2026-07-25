@@ -1,14 +1,12 @@
-"""The Store contract, exercised identically against both backends."""
+"""The Store over the central data directory: entry logs, meta, memory, reads."""
 
-import concurrent.futures
 import json
-import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from baby_agent import config, store, tracing
+from baby_agent import config, store
 
 ENTRIES: list[dict[str, Any]] = [
     {
@@ -26,46 +24,59 @@ ENTRIES: list[dict[str, Any]] = [
 ]
 
 
-def seed_run(s: store.Store, session_id: str, project: str) -> None:
+def seed_session(s: store.Store, session_id: str) -> None:
     """Register a session by appending its seed entries through the store."""
     for entry in ENTRIES:
-        s.append_entry(session_id, project, entry)
+        s.append_entry(session_id, entry)
 
 
-def make_store(name: str, tmp_path: Path) -> store.Store:
-    """Build the named backend pointed at temp state."""
-    if name == "file":
-        return store.FileStore()
-    return store.SqliteStore(tmp_path / "agent.db")
+def write_trace(s: store.Store, session_id: str, events: list[dict[str, Any]]) -> None:
+    """Write a trace file the way JsonlSink would, one event per line."""
+    path = s.trace_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
 
 
-BACKENDS = ["file", "sqlite"]
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_entries_round_trip_in_order(backend: str, tmp_path: Path) -> None:
+def test_entries_round_trip_in_order() -> None:
     """Appended entries replay unchanged, oldest first."""
-    s = make_store(backend, tmp_path)
-    seed_run(s, "run-1", config.PROJECT)
+    s = store.Store()
+    seed_session(s, "run-1")
 
     assert s.load_entries("run-1") == ENTRIES
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_load_entries_raises_for_an_unknown_session(
-    backend: str, tmp_path: Path
-) -> None:
+def test_load_entries_raises_for_an_unknown_session() -> None:
     """Loading a session that was never saved is a LookupError, not a silent empty."""
-    s = make_store(backend, tmp_path)
-
     with pytest.raises(LookupError):
-        s.load_entries("nope")
+        store.Store().load_entries("nope")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_meta_round_trips_and_defaults_to_zeros(backend: str, tmp_path: Path) -> None:
+def test_sessions_live_under_the_project_slug() -> None:
+    """Files land under the current project's slug in the central directory."""
+    s = store.Store()
+    seed_session(s, "run-1")
+
+    slug_dir = config.DATA_DIR / "sessions" / store.slug_of(config.PROJECT)
+    assert (slug_dir / "run-1.entries.jsonl").is_file()
+    assert not list(Path.cwd().glob(".agent-sessions"))  # nothing beside the project
+
+
+def test_sessions_of_different_projects_stay_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two projects with the same session id never collide or leak."""
+    s = store.Store()
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-a")
+    s.append_entry("run-1", ENTRIES[0])
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-b")
+
+    with pytest.raises(LookupError):  # proj-b has no run-1 of its own
+        s.load_entries("run-1")
+
+
+def test_meta_round_trips_and_defaults_to_zeros() -> None:
     """Counters persist, and an unmetered session reads back as zeros."""
-    s = make_store(backend, tmp_path)
+    s = store.Store()
     assert s.load_meta("run-1") == store.SessionMeta()
 
     s.save_meta(
@@ -77,218 +88,135 @@ def test_meta_round_trips_and_defaults_to_zeros(backend: str, tmp_path: Path) ->
     )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_entries_and_meta_are_saved_independently(backend: str, tmp_path: Path) -> None:
-    """Saving meta does not clobber the entry log , and vice versa."""
-    s = make_store(backend, tmp_path)
-    seed_run(s, "run-1", config.PROJECT)
-    s.save_meta("run-1", store.SessionMeta(tokens_used=99, iterations=3))
+def test_memory_round_trips_and_dedupes() -> None:
+    """A note is saved once per project, returned by load_memory, not duplicated."""
+    s = store.Store()
 
-    assert s.load_entries("run-1") == ENTRIES
-    assert s.load_meta("run-1").tokens_used == 99
+    assert "Saved to memory" in s.remember("prefers tabs")
+    assert "- prefers tabs" in s.load_memory()
 
-
-def test_sqlite_derives_the_task_from_the_first_user_message(tmp_path: Path) -> None:
-    """The sessions listing shows the task, set once by the first user entry."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    seed_run(s, "run-1", "/proj")
-    s.append_entry(
-        "run-1",
-        "/proj",
-        {
-            "id": "e3",
-            "parent_id": "e2",
-            "type": "message",
-            "data": {"role": "user", "content": "a later redirect"},
-        },
-    )
-
-    (run,) = s.list_sessions()
-    assert run["task"] == "the task"
+    before = s.load_memory()
+    assert "Already in memory" in s.remember("prefers tabs")
+    assert s.load_memory() == before
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_remember_saves_dedupes_and_loads_back(backend: str, tmp_path: Path) -> None:
-    """A note is saved once, returned by load_memory, and not duplicated."""
-    s = make_store(backend, tmp_path)
+def test_memory_is_separated_by_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each project's notes live in their own file under memory/."""
+    s = store.Store()
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-a")
+    s.remember("fact A")
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-b")
+    s.remember("fact B")
 
-    assert "Saved to memory" in s.remember("prefers tabs", config.PROJECT, "run-1")
-    assert "- prefers tabs" in s.load_memory(config.PROJECT)
+    assert s.load_memory() == "- fact B"
 
-    before = s.load_memory(config.PROJECT)
-    assert "Already in memory" in s.remember("prefers tabs", config.PROJECT, "run-1")
-    assert s.load_memory(config.PROJECT) == before
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-a")
+    assert s.load_memory() == "- fact A"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_remember_rejects_an_empty_note(backend: str, tmp_path: Path) -> None:
+def test_remember_rejects_an_empty_note() -> None:
     """An empty or whitespace-only note is a ToolError, not a blank entry."""
-    s = make_store(backend, tmp_path)
-
     with pytest.raises(store.ToolError, match="empty"):
-        s.remember("   ", config.PROJECT, "run-1")
+        store.Store().remember("   ")
 
 
-def test_sqlite_separates_memory_by_project(tmp_path: Path) -> None:
-    """The central store keeps each project's notes apart via the project tag."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    s.remember("fact A", "/work/proj-a", "run-a")
-    s.remember("fact B", "/work/proj-b", "run-b")
+def test_projects_list_each_slug_once() -> None:
+    """projects() returns each project's directory that has sessions, sorted."""
+    s = store.Store()
+    seed_session(s, "run-1")
 
-    assert s.load_memory("/work/proj-a") == "- fact A"
-    assert s.load_memory("/work/proj-b") == "- fact B"
+    assert s.projects() == [store.slug_of(config.PROJECT)]
 
 
-def test_get_store_honours_the_configured_backend(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """config.STORE_BACKEND selects which implementation get_store builds."""
-    monkeypatch.setattr(config, "STORE_BACKEND", "file")
-    assert isinstance(store.get_store(), store.FileStore)
-
-    monkeypatch.setattr(config, "STORE_BACKEND", "sqlite")
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "agent.db")
-    assert isinstance(store.get_store(), store.SqliteStore)
-
-
-def test_save_event_splits_columns_from_payload(tmp_path: Path) -> None:
-    """An event's run/project/ts/event are columns; the rest becomes JSON."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_event(
-        "run-1",
-        "/proj",
-        {"ts": "t0", "event": "llm_call", "cost_usd": 0.01, "model": "m"},
-    )
-
-    row = s._conn.execute(
-        "SELECT session_id, project, ts, event, data_json FROM events"
-    ).fetchone()
-
-    assert row[:4] == ("run-1", "/proj", "t0", "llm_call")
-    assert json.loads(row[4]) == {"cost_usd": 0.01, "model": "m"}
-
-
-def test_sqlite_sink_persists_recorder_events(tmp_path: Path) -> None:
-    """A SqliteSink on the recorder lands each emitted event in the events table."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    recorder = tracing.Recorder([store.SqliteSink(s, "run-1", "/proj")])
-
-    recorder.emit("tool_call", name="read_file")
-
-    row = s._conn.execute(
-        "SELECT event, data_json, ts FROM events WHERE session_id = 'run-1'"
-    ).fetchone()
-
-    assert row[0] == "tool_call"
-    assert json.loads(row[1])["name"] == "read_file"
-    assert row[2] is not None  # the recorder stamped a timestamp the sink stored
-
-
-def test_save_event_is_safe_from_parallel_tool_threads(tmp_path: Path) -> None:
-    """Concurrent writers (as parallel tool calls emit) all land, none are lost."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    sink = store.SqliteSink(s, "run-1", "/proj")
-    barrier = threading.Barrier(4)
-
-    def emit_many(worker: int) -> None:
-        barrier.wait()  # release all writers at once to force contention
-        for seq in range(25):
-            sink.handle({"ts": "t", "event": "tool_call", "worker": worker, "seq": seq})
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(emit_many, range(4)))
-
-    count = s._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-    assert count == 100  # 4 workers x 25 events, nothing dropped or errored
-
-
-def test_list_sessions_derives_outcome_and_orders_newest_first(tmp_path: Path) -> None:
-    """Sessions come back newest-first, with outcome pulled from their run_end event."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    seed_run(s, "20260101-000001", "/proj-a")
+def test_list_sessions_folds_task_meta_and_outcome() -> None:
+    """The listing derives task, counters, creation time, and outcome from files."""
+    s = store.Store()
+    seed_session(s, "20260101-000001")
     s.save_meta("20260101-000001", store.SessionMeta(cost_usd=0.02, tokens_used=100))
-    s.save_event(
-        "20260101-000001", "/proj-a", {"event": "run_end", "outcome": "finished"}
+    write_trace(
+        s, "20260101-000001", [{"ts": "t0", "event": "run_end", "outcome": "finished"}]
     )
-    seed_run(s, "20260101-000002", "/proj-b")  # no run_end yet
+    seed_session(s, "20260101-000002")  # no run_end yet
 
-    runs = s.list_sessions()
+    sessions = s.list_sessions()
 
-    assert [r["session_id"] for r in runs] == ["20260101-000002", "20260101-000001"]
-    finished = next(r for r in runs if r["session_id"] == "20260101-000001")
+    assert [x["session_id"] for x in sessions] == ["20260101-000002", "20260101-000001"]
+    finished = sessions[1]
+    assert finished["task"] == "the task"
     assert finished["outcome"] == "finished" and finished["cost_usd"] == 0.02
-    unfinished = next(r for r in runs if r["session_id"] == "20260101-000002")
-    assert unfinished["outcome"] is None  # no run_end event to derive from
+    assert finished["created_at"] == "2026-01-01T00:00:01"
+    assert sessions[0]["outcome"] is None  # no run_end event to derive from
 
 
-def test_list_sessions_filters_by_project(tmp_path: Path) -> None:
-    """The project filter narrows the listing to one project."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    seed_run(s, "r1", "/proj-a")
-    seed_run(s, "r2", "/proj-b")
+def test_list_sessions_filters_by_project_and_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slug and date filters narrow the listing."""
+    s = store.Store()
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-a")
+    seed_session(s, "20260101-000001")
+    monkeypatch.setattr(config, "PROJECT", "/work/proj-b")
+    seed_session(s, "20260102-000001")
 
-    assert [r["session_id"] for r in s.list_sessions(project="/proj-b")] == ["r2"]
+    only_b = s.list_sessions(project=store.slug_of("/work/proj-b"))
+    assert [x["session_id"] for x in only_b] == ["20260102-000001"]
 
-
-def test_projects_lists_each_distinct_project_once(tmp_path: Path) -> None:
-    """projects() returns each project a session touched, sorted, without duplicates."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    seed_run(s, "r1", "/proj-a")
-    seed_run(s, "r2", "/proj-a")
-    seed_run(s, "r3", "/proj-b")
-
-    assert s.projects() == ["/proj-a", "/proj-b"]
+    jan_first = s.list_sessions(since="2026-01-01", until="2026-01-01")
+    assert [x["session_id"] for x in jan_first] == ["20260101-000001"]
 
 
-def test_run_events_returns_parsed_payloads_in_order(tmp_path: Path) -> None:
-    """Events come back oldest-first with their JSON payload parsed into a dict."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_event("r1", "/proj", {"ts": "t0", "event": "run_start", "task": "do x"})
-    s.save_event("r1", "/proj", {"ts": "t1", "event": "llm_call", "cost_usd": 0.01})
+def test_session_events_parses_the_trace() -> None:
+    """Events come back oldest-first with their payload split out."""
+    s = store.Store()
+    write_trace(
+        s,
+        "run-1",
+        [
+            {"ts": "t0", "event": "run_start", "task": "do x"},
+            {"ts": "t1", "event": "llm_call", "cost_usd": 0.01},
+        ],
+    )
 
-    events = s.session_events("r1")
+    events = s.session_events(store.slug_of(config.PROJECT), "run-1")
 
     assert [e["event"] for e in events] == ["run_start", "llm_call"]
     assert events[1]["data"]["cost_usd"] == 0.01
 
 
-def test_prefix_stability_reports_a_stable_session(tmp_path: Path) -> None:
+def test_prefix_stability_reports_a_stable_session() -> None:
     """Growing digests that agree at shared depth are reported as a stable prefix."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    for shas, cached in [
-        (["a", "b"], 0),
-        (["a", "b", "c"], 128),
-        (["a", "b", "c", "d"], 256),
-    ]:
-        s.save_event(
-            "r1",
-            "/proj",
-            {"event": "llm_call", "prefix_shas": shas, "cached_tokens": cached},
-        )
+    events = [
+        {"ts": "t", "event": "llm_call", "data": {"prefix_shas": s, "cached_tokens": c}}
+        for s, c in [
+            (["a", "b"], 0),
+            (["a", "b", "c"], 128),
+            (["a", "b", "c", "d"], 256),
+        ]
+    ]
 
-    report = s.prefix_stability("r1")
+    report = store.prefix_stability(events)
 
     assert [r["prefix_stable"] for r in report] == [None, True, True]
     assert [r["messages"] for r in report] == [2, 3, 4]
     assert report[2]["cached_tokens"] == 256
 
 
-def test_prefix_stability_catches_a_mutated_transcript(tmp_path: Path) -> None:
+def test_prefix_stability_catches_a_mutated_context() -> None:
     """A rewritten earlier message diverges the cumulative digests and is flagged."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_event("r1", "/proj", {"event": "llm_call", "prefix_shas": ["a", "b"]})
-    # Message 0 was mutated, so every digest from that point differs.
-    s.save_event("r1", "/proj", {"event": "llm_call", "prefix_shas": ["Z", "Y", "X"]})
+    events = [
+        {"ts": "t", "event": "llm_call", "data": {"prefix_shas": ["a", "b"]}},
+        # Message 0 was mutated, so every digest from that point differs.
+        {"ts": "t", "event": "llm_call", "data": {"prefix_shas": ["Z", "Y", "X"]}},
+    ]
 
-    report = s.prefix_stability("r1")
-
-    assert [r["prefix_stable"] for r in report] == [None, False]
+    assert [r["prefix_stable"] for r in store.prefix_stability(events)] == [None, False]
 
 
-def test_prefix_stability_is_unknown_for_untraced_calls(tmp_path: Path) -> None:
+def test_prefix_stability_is_unknown_for_untraced_calls() -> None:
     """Calls recorded before prefix_shas existed report None rather than failing."""
-    s = store.SqliteStore(tmp_path / "agent.db")
-    s.save_event("r1", "/proj", {"event": "llm_call", "prompt_tokens": 100})
-    s.save_event("r1", "/proj", {"event": "llm_call", "prompt_tokens": 200})
+    events = [
+        {"ts": "t", "event": "llm_call", "data": {"prompt_tokens": 100}},
+        {"ts": "t", "event": "llm_call", "data": {"prompt_tokens": 200}},
+    ]
 
-    assert [r["prefix_stable"] for r in s.prefix_stability("r1")] == [None, None]
+    assert [r["prefix_stable"] for r in store.prefix_stability(events)] == [None, None]

@@ -6,7 +6,6 @@ from typing import Any, cast
 
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import config
 from baby_agent.store import Store
 
 # Entry types:
@@ -56,7 +55,7 @@ def leaf_of(entries: list[Entry]) -> str | None:
         return None
 
     last = entries[-1]
-    return cast(str | None, last.data["target_id"] if last.type == LEAF else last.id)
+    return last.data["target_id"] if last.type == LEAF else last.id
 
 
 def branch_of(entries: list[Entry], leaf_id: str | None) -> list[Entry]:
@@ -213,7 +212,7 @@ class Session:
 
     def _persist(self, entry: Entry) -> None:
         """Write one entry through the store and index it in memory."""
-        self.store.append_entry(self.id, config.PROJECT, entry.to_dict())
+        self.store.append_entry(self.id, entry.to_dict())
         self.entries.append(entry)
         self._by_id[entry.id] = entry
 

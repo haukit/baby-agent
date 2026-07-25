@@ -12,7 +12,7 @@ def build_session(session_id: str, rounds: int, tools_per_round: int = 1) -> Ses
     """Build a [system, task] session plus N rounds of answered tool calls."""
     session = Session.begin(
         session_id,
-        store.FileStore(),
+        store.Store(),
         cast(
             Any,
             [{"role": "system", "content": "sys"}, {"role": "task", "content": "task"}],

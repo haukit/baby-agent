@@ -36,9 +36,9 @@ def finish(call_id: str, summary: str) -> Any:
     )
 
 
-def only_session(active_store: store.FileStore) -> session.Session:
+def only_session(active_store: store.Store) -> session.Session:
     """Load the single session the REPL created during a test."""
-    (path,) = config.SESSIONS_DIR.glob("*.entries.jsonl")
+    (path,) = (config.DATA_DIR / "sessions").glob("*/*.entries.jsonl")
     return session.Session.load(path.name.removesuffix(".entries.jsonl"), active_store)
 
 
@@ -49,13 +49,13 @@ def test_first_message_creates_a_session_and_runs_it(
     install(monkeypatch, ScriptedClient([finish("c1", "did it")]))
     feed_input(monkeypatch, ["add a flag"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
     out = capsys.readouterr().out
     assert "did it" in out
     assert "[session cost:" in out
 
-    sess = only_session(store.FileStore())
+    sess = only_session(store.Store())
     messages = sess.messages()
     assert messages[1] == {"role": "user", "content": "add a flag"}
 
@@ -70,11 +70,11 @@ def test_follow_up_messages_continue_the_same_session(
     )
     feed_input(monkeypatch, ["first task", "also do this"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
-    assert len(list(config.SESSIONS_DIR.glob("*.entries.jsonl"))) == 1
+    assert len(list((config.DATA_DIR / "sessions").glob("*/*.entries.jsonl"))) == 1
     contents = [
-        str(m.get("content", "")) for m in only_session(store.FileStore()).messages()
+        str(m.get("content", "")) for m in only_session(store.Store()).messages()
     ]
     assert "also do this" in contents
 
@@ -85,7 +85,7 @@ def test_slash_commands_without_a_session_are_friendly(
     """/log before any message explains itself instead of crashing."""
     feed_input(monkeypatch, ["/log", "/quit"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
     assert "[no session yet" in capsys.readouterr().out
 
@@ -96,7 +96,7 @@ def test_unknown_slash_command_points_at_help(
     """A typo'd command names itself and points at /help."""
     feed_input(monkeypatch, ["/frok abc", "/quit"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
     assert "[unknown command /frok" in capsys.readouterr().out
 
@@ -112,15 +112,15 @@ def test_slash_fork_moves_the_leaf_and_grows_a_sibling(
 
     def fork_command() -> str:
         """Fork back to the task entry, computed after the first run persisted."""
-        task_entry = only_session(store.FileStore()).entries[1]
+        task_entry = only_session(store.Store()).entries[1]
         return f"/fork {task_entry.id}"
 
     feed_input(monkeypatch, ["the task", fork_command, "try B instead"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
     assert "[leaf moved to" in capsys.readouterr().out
-    messages = only_session(store.FileStore()).messages()
+    messages = only_session(store.Store()).messages()
     contents = [str(m.get("content", "")) for m in messages]
     assert "try B instead" in contents
     assert all("branch A done" not in c for c in contents)  # branch A is off-path
@@ -133,7 +133,7 @@ def test_slash_fork_with_a_bad_id_reports_the_error(
     install(monkeypatch, ScriptedClient([finish("c1", "done")]))
     feed_input(monkeypatch, ["the task", "/fork nope", "/quit"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
     assert "[cannot fork:" in capsys.readouterr().out
 
@@ -158,13 +158,13 @@ def test_ctrl_c_mid_run_returns_to_the_prompt(
     install(monkeypatch, InterruptedClient())
     feed_input(monkeypatch, ["the task", "/quit"])
 
-    repl.repl(store.FileStore(), None)
+    repl.repl(store.Store(), None)
 
     out = capsys.readouterr().out
     assert "[run interrupted]" in out
     assert "resume with" in out  # the exit line still names the session
 
-    (trace,) = config.SESSIONS_DIR.glob("*.trace.jsonl")
+    (trace,) = (config.DATA_DIR / "sessions").glob("*/*.trace.jsonl")
     assert '"outcome": "interrupted"' in trace.read_text()
 
 
@@ -172,7 +172,7 @@ def test_resumed_session_is_reused_not_recreated(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """repl() with a loaded session appends to it from the first prompt."""
-    active_store = store.FileStore()
+    active_store = store.Store()
     sess = session.Session.begin(
         "sess-1",
         active_store,

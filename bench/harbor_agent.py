@@ -2,7 +2,6 @@
 
 import json
 import shlex
-import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
@@ -25,7 +24,6 @@ UV_INSTALLER = "https://astral.sh/uv/0.7.13/install.sh"
 # /logs/agent is mounted from the trial directory, so anything written here is
 # synced back to the host.
 LOGS_DIR = "/logs/agent"
-DB_NAME = "baby-agent.db"
 
 
 def build_wheel(out_dir: Path) -> Path:
@@ -68,30 +66,29 @@ def source_revision() -> str:
     return f"{revision}-dirty" if git("status", "--porcelain") else revision
 
 
-def read_usage(database: Path) -> dict[str, float] | None:
-    """Total one run's token and cost counters from the llm_call events it traced.
+def read_usage(data_dir: Path) -> dict[str, float] | None:
+    """Total a trial's token and cost counters from the traces it left behind.
 
-    Returns None when the database is absent."""
-    if not database.exists():
+    Returns None when the data directory holds no trace at all."""
+    traces = sorted(data_dir.glob("sessions/*/*.trace.jsonl"))
+    if not traces:
         return None
 
-    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-    try:
-        rows = connection.execute(
-            "SELECT data_json FROM events WHERE event = 'llm_call'"
-        ).fetchall()
-    finally:
-        connection.close()
+    calls: list[dict[str, Any]] = []
+    for trace in traces:
+        for line in trace.read_text().splitlines():
+            record: dict[str, Any] = json.loads(line)
+            if record.get("event") == "llm_call":
+                calls.append(record)
 
     usage = dict.fromkeys(
         ("prompt_tokens", "cached_tokens", "completion_tokens", "cost_usd"), 0.0
     )
-    for (data_json,) in rows:
-        call: dict[str, Any] = json.loads(data_json or "{}")
+    for call in calls:
         for field in usage:
             usage[field] += call.get(field) or 0
 
-    return usage | {"n_llm_calls": float(len(rows))}
+    return usage | {"n_llm_calls": float(len(calls))}
 
 
 class BabyAgent(BaseInstalledAgent):
@@ -169,13 +166,12 @@ class BabyAgent(BaseInstalledAgent):
     ) -> None:
         """Run baby-agent on one benchmark task inside the task container."""
         # Configure baby-agent for unattended execution inside Harbor's container.
-        # Store its persistent session database/logs on Harbor's mounted logs directory
+        # Store its logs on Harbor's mounted logs directory
         # so they can still be read after the agent process finishes.
         env = {
             "AGENT_SANDBOX": "contained",
             "AGENT_AUTO_APPROVE": "1",
-            "AGENT_DB_PATH": f"{LOGS_DIR}/{DB_NAME}",
-            "AGENT_SESSIONS_DIR": LOGS_DIR,
+            "AGENT_DATA_DIR": LOGS_DIR,
         }
 
         if not self.model_name:
@@ -205,10 +201,10 @@ class BabyAgent(BaseInstalledAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        """Report usage from the run's database on the mount."""
-        usage = read_usage(self.logs_dir / DB_NAME)
+        """Report usage from the run's logs on the mount."""
+        usage = read_usage(self.logs_dir)
         if usage is None:
-            self.logger.debug(f"No baby-agent database at {self.logs_dir / DB_NAME}")
+            self.logger.debug(f"No baby-agent traces under {self.logs_dir}")
             return
 
         # Harbor treats n_input_tokens as including the cached subset, which is

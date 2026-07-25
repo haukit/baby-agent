@@ -51,7 +51,7 @@ def parse_args(argv: list[str]) -> Args:
 def main() -> None:
     """Entry point: one-shot on a task or resume, the REPL otherwise."""
     args = parse_args(sys.argv[1:])
-    active_store = store.get_store()
+    active_store = store.Store()
 
     if args.log is not None:
         try:
@@ -91,7 +91,7 @@ def main() -> None:
 
     elif args.task is not None:
         session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-        memory = active_store.load_memory(config.PROJECT)
+        memory = active_store.load_memory()
         run_session = session.Session.begin(
             session_id, active_store, context.build_messages(args.task, memory)
         )
@@ -112,16 +112,9 @@ def main() -> None:
         # Record how the run was configured, so a trace explains its own behaviour
         # rather than leaving it to be inferred from which commands succeeded.
         sandbox=config.SANDBOX,
-        store_backend=config.STORE_BACKEND,
     )
 
-    trace_path = config.SESSIONS_DIR / f"{session_id}.trace.jsonl"
-    shown = (
-        trace_path.relative_to(config.WORKDIR)
-        if trace_path.is_relative_to(config.WORKDIR)
-        else trace_path
-    )
-    print(f"[session {session_id}]; trace: {shown}")
+    print(f"[session {session_id}]; trace: {active_store.trace_path(session_id)}")
 
     try:
         print(f"\n{agent.run_agent(run_session, meta)}")

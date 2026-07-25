@@ -171,7 +171,7 @@ def run_agent(
 ) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
     run = Run(session, meta)
-    tools.use_store(session.store, session.id)  # bind remember to this run
+    tools.use_store(session.store)  # bind remember to this session's store
 
     for _ in range(config.MAX_ITERATIONS):
         if run.over_budget():

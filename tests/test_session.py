@@ -14,7 +14,7 @@ SEEDS: list[Any] = [
 
 def fresh_session(session_id: str = "run-h") -> Session:
     """A new session over the file store, seeded with [system, task]"""
-    return Session.begin(session_id, store.FileStore(), cast(Any, list(SEEDS)))
+    return Session.begin(session_id, store.Store(), cast(Any, list(SEEDS)))
 
 
 def append_tool_round(session: Session, call_id: str, result: str = "out") -> None:
@@ -53,7 +53,7 @@ def test_appends_reload_identically() -> None:
     append_tool_round(session, "c1")
     session.append_message(cast(Any, {"role": "assistant", "content": "done"}))
 
-    reloaded = Session.load("run-h", store.FileStore())
+    reloaded = Session.load("run-h", store.Store())
 
     assert reloaded.messages() == session.messages()
     assert reloaded.leaf_id == session.leaf_id
@@ -62,7 +62,7 @@ def test_appends_reload_identically() -> None:
 def test_load_raises_for_an_unknown_session() -> None:
     """Loading a session that was never saved is a LookupError."""
     with pytest.raises(LookupError):
-        Session.load("nope", store.FileStore())
+        Session.load("nope", store.Store())
 
 
 def test_move_to_rewinds_the_context() -> None:
@@ -110,7 +110,7 @@ def test_a_fork_survives_a_reload() -> None:
     session.move_to(fork_point)
     session.append_message(cast(Any, {"role": "user", "content": "branch B"}))
 
-    reloaded = Session.load("run-h", store.FileStore())
+    reloaded = Session.load("run-h", store.Store())
 
     assert reloaded.messages() == session.messages()
     assert all("c2" not in str(m) for m in reloaded.messages())
@@ -183,7 +183,7 @@ def test_a_dangling_unit_is_trimmed_on_load() -> None:
         )
     )
 
-    reloaded = Session.load("run-h", store.FileStore())
+    reloaded = Session.load("run-h", store.Store())
 
     assert_protocol_valid(reloaded.messages())
     assert all("c9" not in str(m) for m in reloaded.messages())

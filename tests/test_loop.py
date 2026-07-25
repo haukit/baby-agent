@@ -22,7 +22,7 @@ START: list[ChatCompletionMessageParam] = [
 
 def seed(session_id: str) -> session.Session:
     """A fresh [system, task] session for one test run over the file store."""
-    return session.Session.begin(session_id, store.FileStore(), list(START))
+    return session.Session.begin(session_id, store.Store(), list(START))
 
 
 def install(monkeypatch: pytest.MonkeyPatch, client: ScriptedClient) -> ScriptedClient:
@@ -90,7 +90,7 @@ def test_saved_transcript_answers_every_tool_call(
 
     agent.run_agent(seed("run-protocol"))
 
-    reloaded = session.Session.load("run-protocol", store.FileStore())
+    reloaded = session.Session.load("run-protocol", store.Store())
     assert_protocol_valid(reloaded.messages())
 
 
@@ -152,7 +152,7 @@ def test_mid_task_prose_forces_finish_only_once(
 
     assert agent.run_agent(seed("run-once")) == "forced"
 
-    saved = session.Session.load("run-once", store.FileStore()).messages()
+    saved = session.Session.load("run-once", store.Store()).messages()
     forces = [
         message
         for message in saved
@@ -268,7 +268,7 @@ def test_finished_run_persists_its_lifetime_counters(
 
     agent.run_agent(seed("run-counters"))
 
-    meta = store.FileStore().load_meta("run-counters")
+    meta = store.Store().load_meta("run-counters")
     assert meta.iterations == 2  # one advance per model call
     assert meta.tokens_used == 60  # two calls at 30 total tokens each
 
@@ -292,50 +292,28 @@ def test_resuming_accumulates_onto_the_earlier_run(
     prior = store.SessionMeta(tokens_used=60, iterations=2)
     agent.run_agent(seed("run-resumed"), prior)
 
-    meta = store.FileStore().load_meta("run-resumed")
+    meta = store.Store().load_meta("run-resumed")
     assert meta.iterations == 3  # 2 prior + 1 this leg
     assert meta.tokens_used == 90  # 60 prior + 30 this leg
 
 
-class RecordingStore:
+class RecordingStore(store.Store):
     """A store that records the append_entry calls the loop makes through it."""
 
     def __init__(self) -> None:
         """Start with no recorded entries."""
-        self.appends: list[tuple[str, Any]] = []
-        self._entries: list[dict[str, Any]] = []
+        self.appends: list[str] = []
 
-    def append_entry(
-        self, session_id: str, project: str, entry: dict[str, Any]
-    ) -> None:
-        """Record the run id and project this entry was tagged with."""
-        self.appends.append((session_id, project))
-        self._entries.append(entry)
-
-    def load_entries(self, session_id: str) -> list[dict[str, Any]]:
-        """Replay what was appended so far."""
-        return list(self._entries)
-
-    def save_meta(self, session_id: str, meta: store.SessionMeta) -> None:
-        """Ignore meta; this test only inspects append_entry.."""
-
-    def load_meta(self, session_id: str) -> store.SessionMeta:
-        """A fresh run starts from zero counters."""
-        return store.SessionMeta()
-
-    def load_memory(self, project: str) -> str:
-        """No memory in this test."""
-        return ""
-
-    def remember(self, note: str, project: str, session_id: str) -> str:
-        """Unused by this test."""
-        return ""
+    def append_entry(self, session_id: str, entry: dict[str, Any]) -> None:
+        """Record the session id, then persist normally."""
+        self.appends.append(session_id)
+        super().append_entry(session_id, entry)
 
 
-def test_run_agent_persists_through_the_injected_store_tagged_by_project(
+def test_run_agent_persists_through_the_injected_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The loop appends via the store it is handed, tagging entries with the project."""
+    """The loop appends every entry via the store it is handed."""
     install(
         monkeypatch,
         ScriptedClient(
@@ -351,7 +329,7 @@ def test_run_agent_persists_through_the_injected_store_tagged_by_project(
     agent.run_agent(session.Session.begin("run-store", recording, list(START)))
 
     assert recording.appends  # the run was persisted through the injected store
-    assert all(project == config.PROJECT for _session_id, project in recording.appends)
+    assert set(recording.appends) == {"run-store"}
 
 
 def test_the_transcript_prefix_stays_byte_stable_across_calls(

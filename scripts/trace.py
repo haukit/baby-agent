@@ -3,15 +3,17 @@
 Usage:
     uv run scripts/trace.py <session_id | path/to.trace.jsonl> [--full]
 
-With a bare session_id it looks under .agent-sessions/. --full prints untruncated
-tool arguments and results instead of one-line previews.
-"""
+With a bare session_id it looks in the current project's directory under the
+central data dir. --full prints untruncated tool arguments and results instead
+of one-line previews."""
 
 import json
 import sys
 from pathlib import Path
 
-SESSIONS_DIR = Path.cwd() / ".agent-sessions"
+from baby_agent import config, store
+
+SESSIONS_DIR = config.DATA_DIR / "sessions" / store.slug_of(str(Path.cwd()))
 
 
 def resolve_trace(arg: str) -> Path:

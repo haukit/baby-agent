@@ -4,24 +4,22 @@ from pathlib import Path
 
 import pytest
 
-from baby_agent import config, store, tools
+from baby_agent import store, tools
 
 
 def test_remember_saves_a_note_via_the_active_store() -> None:
-    """With no run bound, remember falls back to the configured (file) store."""
+    """With no run bound, remember falls back to a fresh store."""
     result = tools.remember("the project targets Python 3.13")
 
     assert "Saved to memory" in result
-    assert "- the project targets Python 3.13" in store.FileStore().load_memory(
-        config.PROJECT
-    )
+    assert "- the project targets Python 3.13" in store.Store().load_memory()
 
 
 def test_remember_strips_surrounding_whitespace() -> None:
     """Notes are trimmed before they are saved."""
     tools.remember("   tabs over spaces   ")
 
-    saved = store.FileStore().load_memory(config.PROJECT)
+    saved = store.Store().load_memory()
     assert "- tabs over spaces" in saved
     assert "  tabs" not in saved  # leading whitespace was removed
 
@@ -40,15 +38,24 @@ def test_remember_skips_exact_duplicates() -> None:
     assert "Already in memory" in result
 
 
-def test_use_store_routes_remember_to_the_bound_run_store(tmp_path: Path) -> None:
-    """After use_store, remember writes to that store, tagged with the run id."""
-    bound = store.SqliteStore(tmp_path / "agent.db")
-    tools.use_store(bound, "run-42")
+def test_use_store_routes_remember_to_the_bound_store(tmp_path: Path) -> None:
+    """After use_store, remember writes through the bound store."""
+
+    class RecordingStore(store.Store):
+        """A store that records what remember() was asked to save."""
+
+        def __init__(self) -> None:
+            """Start with nothing recorded."""
+            self.notes: list[str] = []
+
+        def remember(self, note: str) -> str:
+            """Record the note instead of writing it."""
+            self.notes.append(note)
+            return "Saved to memory: recorded"
+
+    bound = RecordingStore()
+    tools.use_store(bound)
 
     tools.remember("a bound note")
 
-    assert "- a bound note" in bound.load_memory(config.PROJECT)
-    source_session = bound._conn.execute(
-        "SELECT source_session FROM memory WHERE note = 'a bound note'"
-    ).fetchone()[0]
-    assert source_session == "run-42"  # provenance came from the bound session
+    assert bound.notes == ["a bound note"]
