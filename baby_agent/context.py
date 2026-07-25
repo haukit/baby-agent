@@ -35,7 +35,11 @@ def compact(client: OpenAI, session: Session) -> None:
         ],
     )
     summary = resp.choices[0].message.content or ""
-    session.append_compaction(summary, first_kept_id=built[tail_start][0].id)
+    session.append_compaction(
+        summary,
+        first_kept_id=built[tail_start][0].id,
+        usage=llm.usage_of(resp.usage, config.SUMMARY_PROMPT),
+    )
     tracing.emit(
         "compaction",
         messages_before=len(built),

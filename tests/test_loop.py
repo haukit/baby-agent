@@ -383,3 +383,55 @@ def test_the_transcript_prefix_stays_byte_stable_across_calls(
         )
         assert len(shas) > len(previous)  # and the transcript only ever grew
         previous = shas
+
+
+def test_a_run_records_usage_on_its_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replies land with usage attached, so lifetime stats can be derived from the log."""
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[
+                        make_tool_call("c1", "run_shell", '{"command": "echo hi"}')
+                    ]
+                ),
+                make_message(
+                    tool_calls=[make_tool_call("c2", "finish", '{"summary": "done"}')]
+                ),
+            ],
+            usage=make_usage(prompt=25, completion=5, total=30),
+        ),
+    )
+
+    agent.run_agent(seed("run-usage"))
+
+    stats = session.Session.load("run-usage", store.Store()).stats()
+    assert stats.iterations == 2
+    assert stats.tokens_used == 60
+    assert stats.cost_usd > 0
+
+
+def test_wrap_up_persists_its_final_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wrap-up reply lands in the log like any other entry, cost included."""
+    monkeypatch.setattr(config, "MAX_ITERATIONS", 1)
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[
+                        make_tool_call("c1", "run_shell", '{"command": "echo a"}')
+                    ]
+                ),
+                make_message(content="partial progress"),
+            ],
+            usage=make_usage(prompt=25, completion=5, total=30),
+        ),
+    )
+
+    assert agent.run_agent(seed("run-wrap")) == "partial progress"
+
+    loaded = session.Session.load("run-wrap", store.Store())
+    assert loaded.messages()[-1] == {"role": "assistant", "content": "partial progress"}
+    assert loaded.entries[-1].usage is not None  # the wrap-up call is costed

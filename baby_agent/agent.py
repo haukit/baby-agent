@@ -59,7 +59,10 @@ class Run:
             self.tokens_used += resp.usage.total_tokens
 
         message = resp.choices[0].message
-        self.session.append_message(llm.to_assistant_param(message))
+        self.session.append_message(
+            llm.to_assistant_param(message),
+            usage=llm.usage_of(resp.usage, config.MODEL),
+        )
 
         return message
 
@@ -139,7 +142,15 @@ class Run:
             tool_choice="none",
         )
 
-        return resp.choices[0].message.content or ""
+        # Persist the final answer like any other reply: the log stays complete
+        # and the call's cost is counted in the session's stats.
+        message = resp.choices[0].message
+        self.session.append_message(
+            llm.to_assistant_param(message),
+            usage=llm.usage_of(resp.usage, config.MODEL),
+        )
+
+        return message.content or ""
 
     def save_meta(self) -> None:
         """Persist the session's lifetime counters (entries persist as they append)."""

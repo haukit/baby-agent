@@ -245,3 +245,45 @@ def test_helpers_recover_leaf_and_branch_from_a_raw_log() -> None:
         == [e.id for e, _ in build_context(branch)]
         == [e.id for e, _ in session.context()]
     )
+
+
+def _usage(total: int = 10, cost: float = 0.001) -> dict[str, Any]:
+    """A minimal usage record for an entry."""
+    return {
+        "prompt_tokens": total - 5,
+        "completion_tokens": 5,
+        "total_tokens": total,
+        "cost_usd": cost,
+    }
+
+
+def test_usage_rides_the_entry_and_stays_out_of_the_context() -> None:
+    """Usage round-trips through the store without touching the message data."""
+    session = fresh_session()
+    session.append_message(
+        cast(Any, {"role": "assistant", "content": "hi"}), usage=_usage()
+    )
+
+    reloaded = Session.load("run-h", store.Store())
+
+    assert reloaded.entries[-1].usage == _usage()
+    assert all("usage" not in m for m in reloaded.messages())
+
+
+def test_stats_fold_every_branch_and_compaction() -> None:
+    """Lifetime totals include abandoned branches and compaction summaries."""
+    session = fresh_session()
+    session.append_message(
+        cast(Any, {"role": "assistant", "content": "branch A"}), usage=_usage(total=10)
+    )
+    session.move_to(session.entries[-1].id)  # abandon branch A at the task
+    session.append_message(
+        cast(Any, {"role": "assistant", "content": "branch B"}), usage=_usage(total=20)
+    )
+    session.append_compaction("SUMMARY", first_kept_id=None, usage=_usage(total=30))
+
+    stats = session.stats()
+
+    assert stats.tokens_used == 60  # both branches and the compaction count
+    assert stats.iterations == 2  # model replies only, not the compaction
+    assert stats.cost_usd == pytest.approx(0.003)

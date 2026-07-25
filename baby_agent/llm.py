@@ -80,6 +80,18 @@ def cost_of(usage: Any, model: str) -> float:
     ) / 1000000
 
 
+def usage_of(usage: Any, model: str) -> dict[str, Any] | None:
+    """Flatten one call's usage into the dict an entry carries, None if unknown."""
+    if usage is None:
+        return None
+    return {
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "total_tokens": usage.total_tokens,
+        "cost_usd": round(cost_of(usage, model), 6),
+    }
+
+
 def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
     """Call the chat API, retrying transient failures with exponential backoff."""
     last_error: Exception | None = None

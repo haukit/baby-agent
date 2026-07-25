@@ -19,26 +19,44 @@ LEAF = "leaf"
 
 @dataclass
 class Entry:
-    """One node of a session tree."""
+    """One node of a session tree.
+
+    `data` maintains the API message byte-exactly. ` usage` carries a
+     model reply's token and cost accounting."""
 
     id: str
     parent_id: str | None
     type: str
     data: dict[str, Any]
+    usage: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize for the store's entry log."""
-        return {
+        serialized = {
             "id": self.id,
             "parent_id": self.parent_id,
             "type": self.type,
             "data": self.data,
         }
+        if self.usage is not None:
+            serialized["usage"] = self.usage
+        return serialized
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "Entry":
         """Rebuild an entry from its stored form."""
-        return cls(raw["id"], raw["parent_id"], raw["type"], raw["data"])
+        return cls(
+            raw["id"], raw["parent_id"], raw["type"], raw["data"], raw.get("usage")
+        )
+
+
+@dataclass
+class SessionStats:
+    """A session's lifetime totals, derived from its entries on demand."""
+
+    tokens_used: int = 0
+    cost_usd: float = 0.0
+    iterations: int = 0
 
 
 def new_id(taken: set[str] | dict[str, Any]) -> str:
@@ -216,24 +234,50 @@ class Session:
         self.entries.append(entry)
         self._by_id[entry.id] = entry
 
-    def append_message(self, message: ChatCompletionMessageParam) -> Entry:
+    def append_message(
+        self,
+        message: ChatCompletionMessageParam,
+        usage: dict[str, Any] | None = None,
+    ) -> Entry:
         """Append one context message at the leaf."""
-        entry = Entry(new_id(self._by_id), self._leaf_id, MESSAGE, dict(message))
+        entry = Entry(new_id(self._by_id), self._leaf_id, MESSAGE, dict(message), usage)
         self._persist(entry)
         self._leaf_id = entry.id
         return entry
 
-    def append_compaction(self, summary: str, first_kept_id: str | None) -> Entry:
+    def append_compaction(
+        self,
+        summary: str,
+        first_kept_id: str | None,
+        usage: dict[str, Any] | None = None,
+    ) -> Entry:
         """Record a compaction at the leaf."""
         entry = Entry(
             new_id(self._by_id),
             self._leaf_id,
             COMPACTION,
             {"summary": summary, "first_kept_id": first_kept_id},
+            usage,
         )
         self._persist(entry)
         self._leaf_id = entry.id
         return entry
+
+    def stats(self) -> SessionStats:
+        """Fold lifetime totals over every entry, abandoned branches included.
+
+        Iterations counts model replies (message entries with usage); compaction
+        summaries add their tokens and cost but are not iterations."""
+        stats = SessionStats()
+        for entry in self.entries:
+            if entry.usage is None:
+                continue
+            stats.tokens_used += int(entry.usage.get("total_tokens", 0))
+            stats.cost_usd += float(entry.usage.get("cost_usd", 0))
+            if entry.type == MESSAGE:
+                stats.iterations += 1
+        stats.cost_usd = round(stats.cost_usd, 6)
+        return stats
 
     def move_to(self, target_id: str) -> str:
         """Move the leaf to an earlier entry, snapping to a valid boundary.
