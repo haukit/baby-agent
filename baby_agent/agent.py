@@ -1,7 +1,6 @@
 import json
 from typing import Any
 
-from openai import OpenAI
 from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageParam
 
 from baby_agent import config, context, llm, tools, tracing
@@ -15,7 +14,7 @@ class Run:
         """Bind to the session with fresh counters; lifetime totals live on it."""
         self.session = session
 
-        self.client = OpenAI(max_retries=0)
+        self.client = llm.make_client()
 
         self.tokens_used = 0
         self.iterations = 0

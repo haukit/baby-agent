@@ -11,6 +11,13 @@ from openai import APIConnectionError, AuthenticationError, RateLimitError
 from baby_agent import config, llm
 
 
+def test_make_client_disables_sdk_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The built client leaves retrying to create_completion, not the SDK."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert llm.make_client().max_retries == 0
+
+
 def rate_limit_error() -> RateLimitError:
     """A transient 429 the retry policy should absorb."""
     response = httpx.Response(429, request=httpx.Request("POST", "http://api.test"))

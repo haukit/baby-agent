@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from helpers import ScriptedClient, make_message, make_usage
 
-from baby_agent import agent, cli, config, session, store
+from baby_agent import agent, cli, config, llm, session, store
 
 
 def test_module_entrypoint_actually_invokes_main() -> None:
@@ -324,7 +324,7 @@ def test_main_tangent_answers_and_exits_without_running_the_agent(
     client = ScriptedClient(
         [make_message(content="- X: a thing")], usage=make_usage(total=15)
     )
-    monkeypatch.setattr(cli, "OpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(llm, "make_client", lambda: client)
 
     invoke(monkeypatch, "--resume", "run-x", "--tangent", "what is X?")
 
@@ -347,7 +347,7 @@ def test_main_tangent_composes_with_a_fork_point(
     """--at with --tangent attaches the Q&A at the forked position."""
     _, mid_point = forked_fixture_run("run-x")
     client = ScriptedClient([make_message(content="- X: a thing")])
-    monkeypatch.setattr(cli, "OpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(llm, "make_client", lambda: client)
 
     invoke(
         monkeypatch, "--resume", "run-x", "--at", mid_point, "--tangent", "what is X?"

@@ -17,6 +17,13 @@ from openai.types.chat import (
 from baby_agent import config, tracing
 
 
+def make_client() -> OpenAI:
+    """Build the client that create_completion uses.
+
+    SDK retries are off because create_completion layers its own backoff on top."""
+    return OpenAI(max_retries=0)
+
+
 def prefix_shas(messages: list[ChatCompletionMessageParam]) -> list[str]:
     """Cumulative digest of the transcript after each message.
 

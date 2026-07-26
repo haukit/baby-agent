@@ -10,9 +10,7 @@ import subprocess
 import sys
 from datetime import datetime
 
-from openai import OpenAI
-
-from baby_agent import agent, config, context, session, store, tools, tracing
+from baby_agent import agent, config, context, llm, session, store, tools, tracing
 
 try:  # line editing and input history for input(); absent on some platforms
     import readline  # noqa: F401
@@ -300,7 +298,7 @@ def _dispatch(
             print("[usage: /tangent QUESTION]")
         else:
             try:
-                answer = context.tangent(OpenAI(max_retries=0), sess, question)
+                answer = context.tangent(llm.make_client(), sess, question)
                 print(f"\n{answer}")
                 print("[saved beside the branch; context unchanged; see /tangents]")
             except KeyboardInterrupt:
@@ -310,7 +308,7 @@ def _dispatch(
         print_tangents(active_store, sess.id)
     elif command == "/compact":
         assert sess is not None
-        context.compact(OpenAI(max_retries=0), sess)
+        context.compact(llm.make_client(), sess)
         print(f"[context is now {len(sess.messages())} messages")
     else:
         print(f"[unknown command {command}; /help lists commands]")

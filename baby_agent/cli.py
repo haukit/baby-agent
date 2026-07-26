@@ -4,9 +4,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
-from openai import OpenAI
-
-from baby_agent import agent, config, context, repl, session, store, tracing
+from baby_agent import agent, config, context, llm, repl, session, store, tracing
 
 
 @dataclass
@@ -131,7 +129,7 @@ def main() -> None:
 
         if args.tangent is not None:
             repl.install_recorder(active_store, session_id)
-            answer = context.tangent(OpenAI(max_retries=0), sess, args.tangent.strip())
+            answer = context.tangent(llm.make_client(), sess, args.tangent.strip())
             print(f"\n{answer}")
             print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
             return

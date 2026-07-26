@@ -12,7 +12,7 @@ from helpers import (
 )
 from openai.types.chat import ChatCompletionMessageParam
 
-from baby_agent import agent, config, session, store, tracing
+from baby_agent import agent, config, llm, session, store, tracing
 
 START: list[ChatCompletionMessageParam] = [
     {"role": "system", "content": "sys"},
@@ -27,7 +27,7 @@ def seed(session_id: str) -> session.Session:
 
 def install(monkeypatch: pytest.MonkeyPatch, client: ScriptedClient) -> ScriptedClient:
     """Make run_agent construct the given scripted client instead of OpenAI."""
-    monkeypatch.setattr(agent, "OpenAI", lambda **kwargs: client)
+    monkeypatch.setattr(llm, "make_client", lambda: client)
     return client
 
 
@@ -216,7 +216,7 @@ def test_every_run_starts_with_fresh_counters_and_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A Run meters only itself; lifetime totals live on the session."""
-    monkeypatch.setattr(agent, "OpenAI", lambda **_kwargs: object())
+    monkeypatch.setattr(llm, "make_client", lambda: object())
     monkeypatch.setattr(config, "TOKEN_BUDGET", 50)
 
     run = agent.Run(seed("run-fresh"))

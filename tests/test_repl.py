@@ -5,7 +5,7 @@ from typing import Any, cast
 import pytest
 from helpers import ScriptedClient, make_message, make_tool_call
 
-from baby_agent import agent, config, repl, session, store, tools
+from baby_agent import config, llm, repl, session, store, tools
 
 FeedItem = str | Callable[[], str]
 
@@ -25,8 +25,8 @@ def feed_input(monkeypatch: pytest.MonkeyPatch, items: list[FeedItem]) -> None:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, client: object) -> None:
-    """Make run_agent construct the given scripted client instead of OpenAI."""
-    monkeypatch.setattr(agent, "OpenAI", lambda **kwargs: client)
+    """Serve the given scripted client to every model-calling code path."""
+    monkeypatch.setattr(llm, "make_client", lambda: client)
 
 
 def finish(call_id: str, summary: str) -> Any:
@@ -281,9 +281,10 @@ def test_slash_tangent_answers_on_the_side(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """/tangent prints the explanation and leaves the task context untouched."""
-    install(monkeypatch, ScriptedClient([finish("c1", "done via X")]))
-    tangent_client = ScriptedClient([make_message(content="- X: a thing")])
-    monkeypatch.setattr(repl, "OpenAI", lambda **kwargs: tangent_client)
+    client = ScriptedClient(
+        [finish("c1", "done via X"), make_message(content="- X: a thing")]
+    )
+    install(monkeypatch, client)
     feed_input(monkeypatch, ["the task", "/tangent what is X, and Y?", "/quit"])
 
     repl.repl(store.Store(), None)
@@ -295,7 +296,7 @@ def test_slash_tangent_answers_on_the_side(
     messages = only_session(store.Store()).messages()
     assert all("what is X, and Y?" not in str(m) for m in messages)
     # the question reached the model with its spacing and commas intact
-    sent = str(tangent_client.calls[0]["messages"][-1]["content"])
+    sent = str(client.calls[-1]["messages"][-1]["content"])
     assert "what is X, and Y?" in sent
 
 
@@ -326,9 +327,12 @@ def test_slash_tangents_prints_the_review(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """/tangents shows the session's saved Q&As with their full answers."""
-    install(monkeypatch, ScriptedClient([finish("c1", "done via X")]))
-    tangent_client = ScriptedClient([make_message(content="- X: a thing")])
-    monkeypatch.setattr(repl, "OpenAI", lambda **kwargs: tangent_client)
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [finish("c1", "done via X"), make_message(content="- X: a thing")]
+        ),
+    )
     feed_input(monkeypatch, ["the task", "/tangent what is X?", "/tangents", "/quit"])
 
     repl.repl(store.Store(), None)
