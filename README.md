@@ -2,8 +2,9 @@
 
 [![CI](https://github.com/haukit/baby-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/haukit/baby-agent/actions/workflows/ci.yml)
 
-A minimal coding agent built from scratch in Python, directly on the OpenAI Chat Completions API, with no agent
-framework.
+A minimal coding agent built from scratch in Python.
+
+![demo](assets/demo.gif)
 
 ## Quick start
 
