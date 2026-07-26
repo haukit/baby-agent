@@ -14,6 +14,7 @@ class Args:
     message: str | None
     at: str | None
     log: str | None
+    full: bool
 
 
 def parse_args(argv: list[str]) -> Args:
@@ -36,15 +37,25 @@ def parse_args(argv: list[str]) -> Args:
         metavar="ENTRY_ID",
         help="fork: move the leaf to this entry before resuming",
     )
+    parser.add_argument(
+        "--full", action="store_true", help="with --log, print every entry"
+    )
 
     ns = parser.parse_args(argv)
     if ns.message and not ns.resume:
         parser.error("--message only applies with --resume")
     if ns.at and not ns.resume:
         parser.error("--at only applies with --resume")
+    if ns.full and ns.log is None:
+        parser.error("--full only applies with --log")
 
     return Args(
-        task=ns.task, resume=ns.resume, message=ns.message, at=ns.at, log=ns.log
+        task=ns.task,
+        resume=ns.resume,
+        message=ns.message,
+        at=ns.at,
+        log=ns.log,
+        full=ns.full,
     )
 
 
@@ -55,7 +66,7 @@ def main() -> None:
 
     if args.log is not None:
         try:
-            repl.print_log(active_store, args.log)
+            repl.print_log(active_store, args.log, full=args.full)
         except LookupError:
             sys.exit(f"No saved session {args.log!r}.")
         return

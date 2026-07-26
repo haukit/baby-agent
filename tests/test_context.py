@@ -67,3 +67,15 @@ def test_redirect_message_frames_the_new_instructions() -> None:
     assert message["role"] == "user"
     assert "do Y instead" in str(message["content"])
     assert "New instruction" in str(message["content"])
+
+
+def test_unwrap_untrusted_recovers_the_payload() -> None:
+    """Tool outputs that are guarded should be unwrapped for display in the UI."""
+    wrapped = tools.wrap_untrusted("read_file", "hello world")
+
+    assert tools.unwrap_untrusted(wrapped) == "hello world"
+
+
+def test_unwrap_untrusted_passes_plain_text_through() -> None:
+    """Unwrapped content, like write_file confirmations, is untouched."""
+    assert tools.unwrap_untrusted("Wrote 3 lines.") == "Wrote 3 lines."

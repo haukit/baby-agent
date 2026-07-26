@@ -3,11 +3,16 @@
 Each submitted line is one run over the same session; slash
 commands operate on the session between runs."""
 
+import os
+import shlex
+import shutil
+import subprocess
+import sys
 from datetime import datetime
 
 from openai import OpenAI
 
-from baby_agent import agent, config, context, session, store, tracing
+from baby_agent import agent, config, context, session, store, tools, tracing
 
 try:  # line editing and input history for input(); absent on some platforms
     import readline  # noqa: F401
@@ -16,7 +21,7 @@ except ImportError:  # pragma: no cover
 
 HELP = """
 /help           show this help
-/log            print the session tree with entry ids
+/log [full]     print the session tree (full shows every entry)
 /fork ENTRY_ID  move the leaf to an earlier entry; the next message forks there
 /compact        force a compaction of the context
 /cost           show the session's lifetime counters
@@ -35,11 +40,23 @@ def _preview(entry: session.Entry) -> str:
         names = ", ".join(tc["function"]["name"] for tc in calls)
         return f"assistant -> {names}"
 
-    return f"{role}: {str(message.get('content', ''))[:60]}"
+    content = tools.unwrap_untrusted(str(message.get("content", "")))
+    content = " ".join(content.split())  # previews stay on one line
+    return f"{role}: {content[:60]}"
 
 
-def print_log(active_store: store.Store, session_id: str) -> None:
-    """Print a session's tree with entry ids, so fork targets can be chosen."""
+def _is_loop_entry(entry: session.Entry) -> bool:
+    """True for the entries of a tool-use stretch: tool calls and their results."""
+    if entry.type != session.MESSAGE:
+        return False
+    role = entry.data.get("role")
+    return role == "tool" or (
+        role == "assistant" and bool(entry.data.get("tool_calls"))
+    )
+
+
+def render_log(active_store: store.Store, session_id: str, full: bool = False) -> str:
+    """Render a session's tree with entry ids, so fork targets can be chosen."""
     entries = [
         session.Entry.from_dict(d) for d in active_store.load_entries(session_id)
     ]
@@ -51,14 +68,82 @@ def print_log(active_store: store.Store, session_id: str) -> None:
             continue  # pointer moves are bookkeeping, not positions
         children.setdefault(entry.parent_id, []).append(entry)
 
-    def walk(parent_id: str | None, depth: int) -> None:
-        """Print a node's children depth-first, indenting each branch level."""
-        for entry in children.get(parent_id, []):
-            marker = "  <- leaf" if entry.id == leaf_id else ""
-            print(f"{'  ' * depth}{entry.id}  {_preview(entry)}{marker}")
-            walk(entry.id, depth + 1)
+    lines: list[str] = []
 
-    walk(None, 0)
+    def emit(entry: session.Entry, depth: int) -> None:
+        """Add one entry's line at the given indent."""
+        marker = "  <- leaf" if entry.id == leaf_id else ""
+        lines.append(f"{'  ' * depth}{entry.id} {_preview(entry)}{marker}")
+
+    def walk(entry: session.Entry | None, depth: int) -> None:
+        """Render a linear stretch in one column, nesting only at branch points."""
+        pending: list[session.Entry] = []
+
+        def flush() -> None:
+            """Collapse the gathered tool-use stretch into one summary line."""
+            if not pending:
+                return
+            names: dict[str, int] = {}
+            for e in pending:
+                for tc in e.data.get("tool_calls") or []:
+                    name = tc["function"]["name"]
+                    names[name] = names.get(name, 0) + 1
+            total = sum(names.values())
+            if total:
+                summary = ", ".join(
+                    f"{name} x{count}" if count > 1 else name
+                    for name, count in names.items()
+                )
+                what = f"{total} tool call{'s' if total > 1 else ''} ({summary})"
+            else:
+                what = f"{len(pending)} tool result{'s' if len(pending) > 1 else ''}"
+            lines.append(f"{'  ' * depth}· {what}  ..{pending[-1].id}")
+            pending.clear()
+
+        while entry is not None:
+            kids = children.get(entry.id, [])
+            collapsible = (
+                not full
+                and _is_loop_entry(entry)
+                and entry.id != leaf_id
+                and len(kids) <= 1
+            )
+            if collapsible:
+                pending.append(entry)
+            else:
+                flush()
+                emit(entry, depth)
+
+            if len(kids) == 1:
+                entry = kids[0]
+                continue
+            flush()
+            for kid in kids:
+                walk(kid, depth + 1)
+            return
+
+    for root in children.get(None, []):
+        walk(root, 0)
+
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _display(text: str) -> None:
+    """Print, or page when the text is taller than the terminal on a tty."""
+    height = text.count("\n") + 1
+    if sys.stdout.isatty() and height > shutil.get_terminal_size().lines:
+        pager = os.environ.get("PAGER") or "less -RFX"
+        try:
+            subprocess.run(shlex.split(pager), input=text.encode())
+            return
+        except OSError:
+            pass  # no pager available; fall back to plain printing
+    print(text, end="")
+
+
+def print_log(active_store: store.Store, session_id: str, full: bool = False) -> None:
+    """Render the session tree and show it, paging when it outgrows the screen."""
+    _display(render_log(active_store, session_id, full))
 
 
 def install_recorder(active_store: store.Store, session_id: str) -> None:
@@ -119,7 +204,7 @@ def _dispatch(
         print("[no session yet; type a task first]")
     elif command == "/log":
         assert sess is not None
-        print_log(active_store, sess.id)
+        print_log(active_store, sess.id, full=len(parts) > 1 and parts[1] == "full")
     elif command == "/cost":
         assert sess is not None
         stats = sess.stats()
@@ -140,7 +225,7 @@ def _dispatch(
     elif command == "/compact":
         assert sess is not None
         context.compact(OpenAI(max_retries=0), sess)
-        print(f"[context is not {len(sess.messages())} messages")
+        print(f"[context is now {len(sess.messages())} messages")
     else:
         print(f"[unknown command {command}; /help lists commands]")
 

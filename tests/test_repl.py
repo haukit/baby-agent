@@ -5,7 +5,7 @@ from typing import Any, cast
 import pytest
 from helpers import ScriptedClient, make_message, make_tool_call
 
-from baby_agent import agent, config, repl, session, store
+from baby_agent import agent, config, repl, session, store, tools
 
 FeedItem = str | Callable[[], str]
 
@@ -192,3 +192,121 @@ def test_resumed_session_is_reused_not_recreated(
     assert "session sess-1" in capsys.readouterr().out
     contents = [str(m.get("content", "")) for m in sess.messages()]
     assert "keep going" in contents
+
+
+def seeded_tree() -> session.Session:
+    """A session with a task, a three-call tool stretch, and a finish."""
+    sess = session.Session.begin(
+        "sess-log",
+        store.Store(),
+        cast(
+            Any,
+            [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "the task"},
+            ],
+        ),
+    )
+    calls = [
+        {
+            "id": f"c{i}",
+            "type": "function",
+            "function": {"name": name, "arguments": "{}"},
+        }
+        for i, name in enumerate(["read_file", "read_file", "run_shell"])
+    ]
+    sess.append_message(cast(Any, {"role": "assistant", "tool_calls": calls}))
+    for call in calls:
+        content = tools.wrap_untrusted("read_file", f"output of {call['id']}")
+        sess.append_message(
+            cast(Any, {"role": "tool", "tool_call_id": call["id"], "content": content})
+        )
+    sess.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
+    return sess
+
+
+def test_render_log_collapses_tool_stretches_by_default() -> None:
+    """The condensed view folds a tool-use stretch into one line with its last id."""
+    sess = seeded_tree()
+
+    rendered = repl.render_log(store.Store(), sess.id)
+
+    assert "· 3 tool calls (read_file x2, run_shell)" in rendered
+    assert f"..{sess.entries[-2].id}" in rendered  # the stretch keeps its last id
+    assert "the task" in rendered and "all done" in rendered
+    assert "assistant -> read_file" not in rendered
+
+
+def test_render_log_full_shows_every_entry() -> None:
+    """/log full prints the whole stretch, one entry per line."""
+    sess = seeded_tree()
+
+    rendered = repl.render_log(store.Store(), sess.id, full=True)
+
+    assert "assistant -> read_file, read_file, run_shell" in rendered
+    assert "·" not in rendered  # nothing is collapsed
+
+
+def test_render_log_previews_the_payload_not_the_frame() -> None:
+    """Tool result previews show the data, not the untrusted-data declaration."""
+    sess = seeded_tree()
+
+    rendered = repl.render_log(store.Store(), sess.id, full=True)
+
+    assert "output of c0" in rendered
+    assert "Content returned by" not in rendered
+    for line in rendered.splitlines():
+        assert "\n" not in line  # multi-line payloads flatten to one preview line
+
+
+def test_render_log_nests_only_at_branch_points() -> None:
+    """A linear session stays in one column; siblings indent under their fork."""
+    sess = seeded_tree()
+    fork_point = sess.entries[-2].id  # last tool reply of the stretch
+    sess.move_to(fork_point)
+    sess.append_message(cast(Any, {"role": "user", "content": "branch B"}))
+
+    rendered = repl.render_log(store.Store(), sess.id, full=True)
+    lines = rendered.splitlines()
+
+    assert all(
+        not line.startswith("  ") or "branch" in line or "all done" in line
+        for line in lines[:4]
+    )  # the linear head is unindented
+    indented = [line for line in lines if line.startswith("  ")]
+    assert len(indented) == 2  # exactly the two siblings under the fork point
+
+
+def test_display_prints_plainly_when_not_a_tty(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Without a terminal the pager is not invoked."""
+    repl._display("one line\n")
+
+    assert capsys.readouterr().out == "one line\n"
+
+
+def test_display_pages_tall_output_on_a_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tall output on a tty goes through $PAGER instead of scrolling past."""
+    from types import SimpleNamespace
+
+    paged: dict[str, Any] = {}
+    monkeypatch.setattr(
+        repl, "sys", SimpleNamespace(stdout=SimpleNamespace(isatty=lambda: True))
+    )
+    monkeypatch.setattr(
+        repl,
+        "shutil",
+        SimpleNamespace(get_terminal_size=lambda: SimpleNamespace(lines=5)),
+    )
+    monkeypatch.setattr(
+        repl,
+        "subprocess",
+        SimpleNamespace(run=lambda argv, input: paged.update(argv=argv, text=input)),
+    )
+    monkeypatch.setenv("PAGER", "less -RFX")
+
+    repl._display("x\n" * 10)
+
+    assert paged["argv"] == ["less", "-RFX"]
+    assert paged["text"] == b"x\n" * 10
