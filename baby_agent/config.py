@@ -11,7 +11,7 @@ def _int_from_env(name: str, default: int) -> int:
 
 # --- Model and pricing ---
 
-MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-nano")
+MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-mini")
 SUMMARY_MODEL = os.environ.get("OPENAI_SUMMARY_MODEL", MODEL)
 
 # USD per 1M tokens: (input, cached_input, output). Prices as of 16/07/2026

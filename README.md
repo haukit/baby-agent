@@ -8,23 +8,26 @@ framework.
 ## Quick start
 
 ```bash
+# install the baby-agent command into an isolated environment
+uv tool install git+https://github.com/haukit/baby-agent
+
 export OPENAI_API_KEY=sk-...
 
 # the interactive REPL (a new session starts on your first message)
-uv run python -m baby_agent
+baby-agent
 
 # a one-shot session
-uv run python -m baby_agent "<user-instruction>"
+baby-agent "<user-instruction>"
 
 # reopen a session in the REPL, or resume it one-shot with a new instruction
-uv run python -m baby_agent --resume 20260720-153042
-uv run python -m baby_agent --resume 20260720-153042 -m "<user-instruction>"
+baby-agent --resume 20260720-153042
+baby-agent --resume 20260720-153042 -m "<user-instruction>"
 
 # fork: rewind the session to an earlier entry and try a different way
-uv run python -m baby_agent --resume 20260720-153042 --at a1b2c3d4 -m "<user-instruction>"
+baby-agent --resume 20260720-153042 --at a1b2c3d4 -m "<user-instruction>"
 
 # print a session's tree with entry ids (fork targets)
-uv run python -m baby_agent --log 20260720-153042
+baby-agent --log 20260720-153042
 
 # browse all sessions, costs, and traces
 uv run --group dashboard streamlit run dashboard.py

@@ -267,6 +267,4 @@ def repl(active_store: store.Store, sess: session.Session | None) -> None:
         sess = _run_turn(active_store, sess, line)
 
     if sess is not None:
-        print(
-            f"[session {sess.id}; resume with: python -m baby_agent --resume {sess.id}]"
-        )
+        print(f"[session {sess.id}; resume with: baby-agent --resume {sess.id}]")

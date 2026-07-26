@@ -9,6 +9,9 @@ dependencies = [
     "platformdirs>=4.10.1",
 ]
 
+[project.scripts]
+baby-agent = "baby_agent.cli:main"
+
 [dependency-groups]
 bench = [
     "harbor>=0.20.0",

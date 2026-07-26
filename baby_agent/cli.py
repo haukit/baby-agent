@@ -144,7 +144,7 @@ def main() -> None:
         )
 
         print(
-            f"\n[interrupted; resume with: python -m baby_agent --resume {session_id} "
+            f"\n[interrupted; resume with: baby-agent --resume {session_id} "
             f'--message ["optional new instruction"], or fork an earlier point with '
             f"--at ENTRY_ID (ids: --log {session_id})]"
         )
