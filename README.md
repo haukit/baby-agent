@@ -30,6 +30,12 @@ baby-agent --resume 20260720-153042 --at a1b2c3d4 -m "<user-instruction>"
 # print a session's tree with entry ids (fork targets)
 baby-agent --log 20260720-153042
 
+# ask a side question about a session without touching its task context
+baby-agent --resume 20260720-153042 --tangent "what are arena allocators?"
+
+# review a session's tangent Q&As, grouped by the entry they were asked at
+baby-agent --tangents 20260720-153042
+
 # browse all sessions, costs, and traces
 uv run --group dashboard streamlit run dashboard.py
 ```
@@ -46,15 +52,17 @@ point of the sandbox, and its path names the project that the session is filed u
   middle of a tool-use loop. Forking to a user instruction lands just before it, so your next message replaces it.
 - Compaction is an entry in the session, not a rewrite of context, so you can fork to an entry before a compaction point
   and regain the full history.
+- Tangents (`/tangent`) answer side questions, e.g., about unfamiliar terms in a response, without polluting the task
+  context: each Q&A is a single entry beside the branch, marked specially in `/log` and reviewable with `/tangents`.
 - The context is rebuilt per LLM call as a deterministic projection, so prompt-cache stability is guaranteed.
-- Cost accounting is session-wide and derived from the log, covering abandoned branches.
-- The REPL and the one-shot CLI share the same sessions; you can use slash commands (`/fork`, `/log`, `/compact`,
-  `/cost`) in the REPL between runs.
+- Cost accounting is session-wide and derived from the log, covering abandoned branches and tangents.
+- The REPL and the one-shot CLI share the same sessions; you can use slash commands (`/fork`, `/log`, `/tangent`,
+  `/tangents`, `/compact`, `/cost`) in the REPL between runs.
 - Security: path jail, allowlisted shell with human approval, untrusted framing of tool output, Docker sandbox.
 - When loading a session, the branch is snapped back to the last protocol-valid boundary, so you can always resume after
   a crash or termination.
-- Benchmarking code included: a [Harbor](https://github.com/harbor-framework/harbor) adapter runs the agent
-  against Terminal-Bench 2.0 (see [bench/README.md](bench/README.md) for further details).
+- Benchmarking code included: a [Harbor](https://github.com/harbor-framework/harbor) adapter runs the agent against
+  Terminal-Bench 2.0 (see [bench/README.md](bench/README.md) for further details).
 
 ## Configuration
 

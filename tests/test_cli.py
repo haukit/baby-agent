@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from helpers import ScriptedClient, make_message, make_usage
 
 from baby_agent import agent, cli, config, session, store
 
@@ -80,6 +81,22 @@ def test_log_mode_names_a_session() -> None:
     assert args.task is None and args.message is None
 
 
+def test_resume_with_a_tangent_question() -> None:
+    """--resume with --tangent carries a side question to answer."""
+    args = cli.parse_args(["--resume", "run-1", "--tangent", "what is X?"])
+
+    assert args.resume == "run-1" and args.tangent == "what is X?"
+    assert args.message is None
+
+
+def test_tangents_mode_names_a_session() -> None:
+    """--tangents asks for a session's tangent review and implies no task."""
+    args = cli.parse_args(["--tangents", "run-1"])
+
+    assert args.tangents == "run-1"
+    assert args.task is None and args.resume is None
+
+
 def test_bare_invocation_parses_as_the_repl() -> None:
     """No task, resume, or log: every mode field is None, selecting the REPL."""
     args = cli.parse_args([])
@@ -95,6 +112,11 @@ def test_bare_invocation_parses_as_the_repl() -> None:
         ["a task", "-m", "msg"],  # --message alongside a task, not a resume
         ["a task", "--at", "e1"],  # --at alongside a task, not a resume
         ["a task", "--log", "r"],  # log is exclusive with a task
+        ["--tangent", "x"],  # --tangent with neither task nor resume
+        ["a task", "--tangent", "x"],  # --tangent alongside a task, not a resume
+        ["--resume", "r", "--tangent", "x", "-m", "y"],  # tangent excludes redirect
+        ["--resume", "r", "--tangent", "   "],  # a blank tangent question
+        ["a task", "--tangents", "r"],  # the tangent review is exclusive with a task
     ],
 )
 def test_invalid_combinations_are_rejected(argv: list[str]) -> None:
@@ -287,6 +309,83 @@ def test_main_exits_when_the_fork_point_is_unknown(
         invoke(monkeypatch, "--resume", "run-x", "--at", "no-such-entry")
 
     assert "no-such-entry" in str(exit_info.value)
+    assert ran == []
+
+
+def test_main_tangent_answers_and_exits_without_running_the_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_env: Path,
+    ran: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--tangent answers on the side: no agent run, leaf and context untouched."""
+    seeded, _ = forked_fixture_run("run-x")
+    leaf_before = seeded.leaf_id
+    client = ScriptedClient(
+        [make_message(content="- X: a thing")], usage=make_usage(total=15)
+    )
+    monkeypatch.setattr(cli, "OpenAI", lambda **kwargs: client)
+
+    invoke(monkeypatch, "--resume", "run-x", "--tangent", "what is X?")
+
+    assert ran == []
+    out = capsys.readouterr().out
+    assert "- X: a thing" in out
+    assert "[session cost:" in out
+
+    reloaded = session.Session.load("run-x", store.Store())
+    assert reloaded.leaf_id == leaf_before
+    assert reloaded.entries[-1].data["question"] == "what is X?"
+    assert any(e["event"] == "tangent" for e in trace_events())
+    # the event lands in the session's own trace file, not one named otherwise
+    assert store.Store().trace_path("run-x").is_file()
+
+
+def test_main_tangent_composes_with_a_fork_point(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """--at with --tangent attaches the Q&A at the forked position."""
+    _, mid_point = forked_fixture_run("run-x")
+    client = ScriptedClient([make_message(content="- X: a thing")])
+    monkeypatch.setattr(cli, "OpenAI", lambda **kwargs: client)
+
+    invoke(
+        monkeypatch, "--resume", "run-x", "--at", mid_point, "--tangent", "what is X?"
+    )
+
+    assert ran == []
+    reloaded = session.Session.load("run-x", store.Store())
+    assert reloaded.entries[-1].parent_id == mid_point
+    assert reloaded.leaf_id == mid_point
+
+
+def test_tangents_mode_prints_the_review_without_an_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_env: Path,
+    ran: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--tangents is read-only: it works with no credentials and starts no run."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    seeded, _ = forked_fixture_run("run-x")
+    seeded.append_tangent("what is X?", "- X: a thing")
+
+    invoke(monkeypatch, "--tangents", "run-x")
+
+    out = capsys.readouterr().out
+    assert "~ what is X?" in out
+    assert "- X: a thing" in out
+    assert ran == []
+
+
+def test_tangents_mode_exits_for_an_unknown_session(
+    monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
+) -> None:
+    """--tangents on a never-saved id is a friendly exit, not a traceback."""
+    with pytest.raises(SystemExit) as exit_info:
+        invoke(monkeypatch, "--tangents", "never-saved")
+
+    assert "never-saved" in str(exit_info.value)
     assert ran == []
 
 

@@ -4,6 +4,8 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
+from openai import OpenAI
+
 from baby_agent import agent, config, context, repl, session, store, tracing
 
 
@@ -13,7 +15,9 @@ class Args:
     resume: str | None
     message: str | None
     at: str | None
+    tangent: str | None
     log: str | None
+    tangents: str | None
     full: bool
     memory: bool
 
@@ -30,6 +34,9 @@ def parse_args(argv: list[str]) -> Args:
     )
     mode.add_argument("--log", metavar="SESSION_ID", help="print a session's tree")
     mode.add_argument(
+        "--tangents", metavar="SESSION_ID", help="print a session's tangent Q&As"
+    )
+    mode.add_argument(
         "--memory", action="store_true", help="print the project's memory file"
     )
 
@@ -42,6 +49,11 @@ def parse_args(argv: list[str]) -> Args:
         help="fork: move the leaf to this entry before resuming",
     )
     parser.add_argument(
+        "--tangent",
+        metavar="QUESTION",
+        help="with --resume: answer a side question without extending the task",
+    )
+    parser.add_argument(
         "--full", action="store_true", help="with --log, print every entry"
     )
 
@@ -50,6 +62,12 @@ def parse_args(argv: list[str]) -> Args:
         parser.error("--message only applies with --resume")
     if ns.at and not ns.resume:
         parser.error("--at only applies with --resume")
+    if ns.tangent is not None and not ns.resume:
+        parser.error("--tangent only applies with --resume")
+    if ns.tangent is not None and ns.message:
+        parser.error("--tangent cannot be combined with --message")
+    if ns.tangent is not None and not ns.tangent.strip():
+        parser.error("--tangent needs a question")
     if ns.full and ns.log is None:
         parser.error("--full only applies with --log")
 
@@ -58,7 +76,9 @@ def parse_args(argv: list[str]) -> Args:
         resume=ns.resume,
         message=ns.message,
         at=ns.at,
+        tangent=ns.tangent,
         log=ns.log,
+        tangents=ns.tangents,
         full=ns.full,
         memory=ns.memory,
     )
@@ -78,6 +98,13 @@ def main() -> None:
             repl.print_log(active_store, args.log, full=args.full)
         except LookupError:
             sys.exit(f"No saved session {args.log!r}.")
+        return
+
+    if args.tangents is not None:
+        try:
+            repl.print_tangents(active_store, args.tangents)
+        except LookupError:
+            sys.exit(f"No saved session {args.tangents!r}.")
         return
 
     # Check credentials before touching any session: a resume with --at or -m
@@ -101,6 +128,13 @@ def main() -> None:
                 print(
                     f"[leaf placed at {landed}, the nearest valid position before {args.at}"
                 )
+
+        if args.tangent is not None:
+            repl.install_recorder(active_store, session_id)
+            answer = context.tangent(OpenAI(max_retries=0), sess, args.tangent.strip())
+            print(f"\n{answer}")
+            print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
+            return
 
         if args.message is None:
             repl.repl(active_store, sess)  # resume interactively

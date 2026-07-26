@@ -49,6 +49,28 @@ def compact(client: OpenAI, session: Session) -> None:
     return None
 
 
+def tangent(client: OpenAI, session: Session, question: str) -> str:
+    """Answer a side question at the leaf without touching the branch's context.
+
+    The question extends the current context for one tool-less model call, and
+    the Q&A is persisted as a single tangent entry beside the branch: the next
+    main-branch call reuses the exact pre-tangent prefix."""
+    prompt = config.TANGENT_PROMPT.format(question=question)
+    messages: list[ChatCompletionMessageParam] = [
+        *session.messages(),
+        {"role": "user", "content": prompt},
+    ]
+
+    resp = llm.create_completion(client, model=config.MODEL, messages=messages)
+    answer = resp.choices[0].message.content or ""
+    session.append_tangent(
+        question, answer, usage=llm.usage_of(resp.usage, config.MODEL)
+    )
+    tracing.emit("tangent", question=question[:500], parent_id=session.leaf_id)
+
+    return answer
+
+
 def build_messages(task: str, memory: str) -> list[ChatCompletionMessageParam]:
     """Seed a session with the system prompt (plus any memory) and the task."""
     system = config.SYSTEM_PROMPT

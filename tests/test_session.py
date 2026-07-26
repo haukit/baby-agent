@@ -289,6 +289,68 @@ def test_stats_fold_every_branch_and_compaction() -> None:
     assert stats.cost_usd == pytest.approx(0.003)
 
 
+def test_append_tangent_leaves_the_leaf_and_context_untouched() -> None:
+    """A tangent entry rides beside the branch without becoming part of it."""
+    session = fresh_session()
+    append_tool_round(session, "c1")
+    leaf_before = session.leaf_id
+    messages_before = session.messages()
+
+    entry = session.append_tangent("what is X?", "- X: a thing", usage=_usage())
+
+    assert entry.parent_id == leaf_before
+    assert session.leaf_id == leaf_before
+    assert session.messages() == messages_before
+
+    reloaded = Session.load("run-h", store.Store())
+    assert reloaded.leaf_id == leaf_before
+    assert reloaded.messages() == messages_before
+    assert reloaded.entries[-1].data == {
+        "question": "what is X?",
+        "answer": "- X: a thing",
+    }
+    assert_protocol_valid(reloaded.messages())
+
+
+def test_leaf_recovery_skips_trailing_tangents_after_a_move() -> None:
+    """leaf_of ignores tangent entries even when they follow a leaf move."""
+    session = fresh_session()
+    append_tool_round(session, "c1")
+    fork_point = session.leaf_id
+    assert fork_point is not None
+
+    append_tool_round(session, "c2")
+    session.move_to(fork_point)
+    session.append_tangent("what is X?", "- X: a thing")
+
+    assert leaf_of(session.entries) == fork_point
+    assert Session.load("run-h", store.Store()).leaf_id == fork_point
+
+
+def test_move_to_refuses_a_tangent_entry() -> None:
+    """A tangent is an annotation, not a position the leaf can occupy."""
+    session = fresh_session()
+    append_tool_round(session, "c1")
+    entry = session.append_tangent("what is X?", "- X: a thing")
+
+    with pytest.raises(ValueError, match="tangent"):
+        session.move_to(entry.id)
+
+
+def test_stats_count_tangent_cost_but_not_iterations() -> None:
+    """Tangent usage adds tokens and cost, like a compaction, not an iteration."""
+    session = fresh_session()
+    session.append_message(
+        cast(Any, {"role": "assistant", "content": "done"}), usage=_usage(total=10)
+    )
+    session.append_tangent("what is X?", "- X: a thing", usage=_usage(total=20))
+
+    stats = session.stats()
+
+    assert stats.tokens_used == 30
+    assert stats.iterations == 1
+
+
 def test_forking_to_an_instruction_replaces_it() -> None:
     """Targeting a user message lands on its parent, so a new message is a sibling."""
     session = fresh_session()

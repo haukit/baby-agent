@@ -12,9 +12,11 @@ from baby_agent.store import Store
 # - "message" is one context message
 # - "compaction" is a summary replacing the context's middle
 # - "leaf" records a leaf move e.g., switching branches
+# - "tangent" is a side Q&A attached to a position
 MESSAGE = "message"
 COMPACTION = "compaction"
 LEAF = "leaf"
+TANGENT = "tangent"
 
 
 @dataclass
@@ -68,12 +70,13 @@ def new_id(taken: set[str] | dict[str, Any]) -> str:
 
 
 def leaf_of(entries: list[Entry]) -> str | None:
-    """Recover the leaf from a replayed log (the last entry)."""
-    if not entries:
-        return None
+    """Recover the leaf from a replayed log (the last non-tangent entry)."""
+    for entry in reversed(entries):
+        if entry.type == TANGENT:
+            continue
+        return entry.data["target_id"] if entry.type == LEAF else entry.id
 
-    last = entries[-1]
-    return last.data["target_id"] if last.type == LEAF else last.id
+    return None
 
 
 def branch_of(entries: list[Entry], leaf_id: str | None) -> list[Entry]:
@@ -263,11 +266,28 @@ class Session:
         self._leaf_id = entry.id
         return entry
 
+    def append_tangent(
+        self,
+        question: str,
+        answer: str,
+        usage: dict[str, Any] | None = None,
+    ) -> Entry:
+        """Attach a side Q&A at the leaf without moving it."""
+        entry = Entry(
+            new_id(self._by_id),
+            self._leaf_id,
+            TANGENT,
+            {"question": question, "answer": answer},
+            usage,
+        )
+        self._persist(entry)
+        return entry
+
     def stats(self) -> SessionStats:
         """Fold lifetime totals over every entry, abandoned branches included.
 
         Iterations counts model replies (message entries with usage); compaction
-        summaries add their tokens and cost but are not iterations."""
+        summaries and tangent answers add their tokens and cost but are not iterations."""
         stats = SessionStats()
         for entry in self.entries:
             if entry.usage is None:
@@ -292,6 +312,8 @@ class Session:
         target = self._by_id[target_id]
         if target.type == LEAF:
             raise ValueError(f"entry {target_id} is a leaf move, not a position")
+        if target.type == TANGENT:
+            raise ValueError(f"entry {target_id} is a tangent, not a position")
 
         if target.type == MESSAGE and target.data.get("role") == "user":
             target_id = (

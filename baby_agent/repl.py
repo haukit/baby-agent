@@ -24,15 +24,24 @@ HELP = """
 /log [full]     print the session tree (full shows every entry)
 /memory         print the project's memory file and its contents
 /fork ENTRY_ID  move the leaf to an earlier entry; the next message forks there
+/tangent TEXT   answer a side question; the task context stays untouched
+/tangents       print this session's tangent Q&As, grouped by entry
 /compact        force a compaction of the context
 /cost           show the session's lifetime counters
 /quit           exit (Ctrl-C or Ctrl-D at the prompt also exit)"""
+
+
+def _oneline(text: str) -> str:
+    """Collapse whitespace so previews stay on one line."""
+    return " ".join(text.split())
 
 
 def _preview(entry: session.Entry) -> str:
     """One line describing an entry for the tree listing."""
     if entry.type == session.COMPACTION:
         return f"compaction: {entry.data.get('summary', '')[:60]}"
+    if entry.type == session.TANGENT:
+        return f"tangent: {_oneline(str(entry.data.get('question', '')))[:60]}"
 
     message = entry.data
     role = str(message.get("role", "?"))
@@ -41,8 +50,7 @@ def _preview(entry: session.Entry) -> str:
         names = ", ".join(tc["function"]["name"] for tc in calls)
         return f"assistant -> {names}"
 
-    content = tools.unwrap_untrusted(str(message.get("content", "")))
-    content = " ".join(content.split())  # previews stay on one line
+    content = _oneline(tools.unwrap_untrusted(str(message.get("content", ""))))
     return f"{role}: {content[:60]}"
 
 
@@ -69,12 +77,23 @@ def render_log(active_store: store.Store, session_id: str, full: bool = False) -
             continue  # pointer moves are bookkeeping, not positions
         children.setdefault(entry.parent_id, []).append(entry)
 
+    tangent_parents = {e.parent_id for e in entries if e.type == session.TANGENT}
+
     lines: list[str] = []
 
     def emit(entry: session.Entry, depth: int) -> None:
         """Add one entry's line at the given indent."""
+        asked = " †" if entry.id in tangent_parents else ""
         marker = "  <- leaf" if entry.id == leaf_id else ""
-        lines.append(f"{'  ' * depth}{entry.id} {_preview(entry)}{marker}")
+        lines.append(f"{'  ' * depth}{entry.id} {_preview(entry)}{asked}{marker}")
+
+    def emit_tangents(tangents: list[session.Entry], depth: int) -> None:
+        """List an entry's side Q&As; the full view adds each answer's preview."""
+        for tangent in tangents:
+            lines.append(f"{'  ' * depth}~ {tangent.id}: {_preview(tangent)}")
+            if full:
+                answer = _oneline(str(tangent.data.get("answer", "")))
+                lines.append(f"{'  ' * depth}  {answer[:60]}")
 
     def walk(entry: session.Entry | None, depth: int) -> None:
         """Render a linear stretch in one column, nesting only at branch points."""
@@ -103,23 +122,27 @@ def render_log(active_store: store.Store, session_id: str, full: bool = False) -
 
         while entry is not None:
             kids = children.get(entry.id, [])
+            tangents = [k for k in kids if k.type == session.TANGENT]
+            mains = [k for k in kids if k.type != session.TANGENT]
             collapsible = (
                 not full
                 and _is_loop_entry(entry)
                 and entry.id != leaf_id
-                and len(kids) <= 1
+                and len(mains) <= 1
+                and not tangents
             )
             if collapsible:
                 pending.append(entry)
             else:
                 flush()
                 emit(entry, depth)
+                emit_tangents(tangents, depth + 1)
 
-            if len(kids) == 1:
-                entry = kids[0]
+            if len(mains) == 1:
+                entry = mains[0]
                 continue
             flush()
-            for kid in kids:
+            for kid in mains:
                 walk(kid, depth + 1)
             return
 
@@ -145,6 +168,39 @@ def _display(text: str) -> None:
 def print_log(active_store: store.Store, session_id: str, full: bool = False) -> None:
     """Render the session tree and show it, paging when it outgrows the screen."""
     _display(render_log(active_store, session_id, full))
+
+
+def render_tangents(active_store: store.Store, session_id: str) -> str:
+    """Render a session's tangent Q&As with full answers, grouped by entry."""
+    entries = [
+        session.Entry.from_dict(d) for d in active_store.load_entries(session_id)
+    ]
+    by_id = {e.id: e for e in entries}
+
+    groups: dict[str | None, list[session.Entry]] = {}
+    for entry in entries:
+        if entry.type == session.TANGENT:
+            groups.setdefault(entry.parent_id, []).append(entry)
+
+    if not groups:
+        return "[no tangents in this session]\n"
+
+    lines: list[str] = []
+    for parent_id, tangents in groups.items():
+        parent = by_id.get(parent_id) if parent_id is not None else None
+        lines.append(f"{parent_id} {_preview(parent)}" if parent else "(unknown entry)")
+        for tangent in tangents:
+            lines.append(f"  ~ {_oneline(str(tangent.data.get('question', '')))}")
+            answer = str(tangent.data.get("answer", "")) or "[no answer recorded]"
+            lines.extend(f"    {answer_line}" for answer_line in answer.splitlines())
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def print_tangents(active_store: store.Store, session_id: str) -> None:
+    """Render a session's tangent Q&As."""
+    _display(render_tangents(active_store, session_id))
 
 
 def print_memory(active_store: store.Store) -> None:
@@ -210,7 +266,11 @@ def _dispatch(
         print(HELP)
     elif command == "/memory":  # project-scoped, so no session is needed
         print_memory(active_store)
-    elif command in ("/log", "/fork", "/compact", "/cost", "/quit") and sess is None:
+    elif (
+        command
+        in ("/log", "/fork", "/tangent", "/tangents", "/compact", "/cost", "/quit")
+        and sess is None
+    ):
         print("[no session yet; type a task first]")
     elif command == "/log":
         assert sess is not None
@@ -232,6 +292,22 @@ def _dispatch(
                 print(f"[leaf moved to {landed}]")
             except (LookupError, ValueError) as e:
                 print(f"[cannot fork: {e}]")
+    elif command == "/tangent":
+        assert sess is not None
+        rest = line.split(maxsplit=1)
+        question = rest[1].strip() if len(rest) > 1 else ""
+        if not question:
+            print("[usage: /tangent QUESTION]")
+        else:
+            try:
+                answer = context.tangent(OpenAI(max_retries=0), sess, question)
+                print(f"\n{answer}")
+                print("[saved beside the branch; context unchanged; see /tangents]")
+            except KeyboardInterrupt:
+                print("\n[tangent interrupted; nothing saved]")
+    elif command == "/tangents":
+        assert sess is not None
+        print_tangents(active_store, sess.id)
     elif command == "/compact":
         assert sess is not None
         context.compact(OpenAI(max_retries=0), sess)

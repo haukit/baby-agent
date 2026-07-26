@@ -277,6 +277,151 @@ def test_render_log_nests_only_at_branch_points() -> None:
     assert len(indented) == 2  # exactly the two siblings under the fork point
 
 
+def test_slash_tangent_answers_on_the_side(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """/tangent prints the explanation and leaves the task context untouched."""
+    install(monkeypatch, ScriptedClient([finish("c1", "done via X")]))
+    tangent_client = ScriptedClient([make_message(content="- X: a thing")])
+    monkeypatch.setattr(repl, "OpenAI", lambda **kwargs: tangent_client)
+    feed_input(monkeypatch, ["the task", "/tangent what is X, and Y?", "/quit"])
+
+    repl.repl(store.Store(), None)
+
+    out = capsys.readouterr().out
+    assert "- X: a thing" in out
+    assert "context unchanged" in out
+
+    messages = only_session(store.Store()).messages()
+    assert all("what is X, and Y?" not in str(m) for m in messages)
+    # the question reached the model with its spacing and commas intact
+    sent = str(tangent_client.calls[0]["messages"][-1]["content"])
+    assert "what is X, and Y?" in sent
+
+
+def test_slash_tangent_without_a_question_prints_usage(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """/tangent with no text explains its usage instead of calling the model."""
+    install(monkeypatch, ScriptedClient([finish("c1", "done")]))
+    feed_input(monkeypatch, ["the task", "/tangent", "/quit"])
+
+    repl.repl(store.Store(), None)
+
+    assert "[usage: /tangent QUESTION]" in capsys.readouterr().out
+
+
+def test_slash_tangent_before_a_session_is_friendly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """/tangent and /tangents before any message explain themselves."""
+    feed_input(monkeypatch, ["/tangent what is X?", "/tangents", "/quit"])
+
+    repl.repl(store.Store(), None)
+
+    assert capsys.readouterr().out.count("[no session yet") == 2
+
+
+def test_slash_tangents_prints_the_review(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """/tangents shows the session's saved Q&As with their full answers."""
+    install(monkeypatch, ScriptedClient([finish("c1", "done via X")]))
+    tangent_client = ScriptedClient([make_message(content="- X: a thing")])
+    monkeypatch.setattr(repl, "OpenAI", lambda **kwargs: tangent_client)
+    feed_input(monkeypatch, ["the task", "/tangent what is X?", "/tangents", "/quit"])
+
+    repl.repl(store.Store(), None)
+
+    out = capsys.readouterr().out
+    assert "~ what is X?" in out
+
+
+def test_render_log_sets_tangents_beside_the_branch() -> None:
+    """A tangent renders as an indented ~ line and marks its entry with †."""
+    sess = seeded_tree()
+    sess.append_tangent("what is X?", "- X: a thing")
+
+    rendered = repl.render_log(store.Store(), sess.id)
+    lines = rendered.splitlines()
+
+    (marked,) = [line for line in lines if "†" in line]
+    assert "all done" in marked and "<- leaf" in marked
+    (tangent_line,) = [line for line in lines if "~" in line]
+    assert tangent_line.startswith("  ~ ")
+    assert "tangent: what is X?" in tangent_line
+    assert "- X: a thing" not in rendered  # answers stay out of the condensed view
+
+
+def test_render_log_full_shows_tangent_answers() -> None:
+    """/log full adds the answer preview under each tangent line."""
+    sess = seeded_tree()
+    sess.append_tangent("what is X?", "- X: a thing")
+
+    rendered = repl.render_log(store.Store(), sess.id, full=True)
+
+    assert "tangent: what is X?" in rendered
+    assert "- X: a thing" in rendered
+
+
+def test_render_log_splits_a_stretch_at_a_tangent() -> None:
+    """A tangent asked mid-stretch surfaces its entry instead of hiding it."""
+    sess = session.Session.begin(
+        "sess-mid",
+        store.Store(),
+        cast(
+            Any,
+            [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "the task"},
+            ],
+        ),
+    )
+    call = {
+        "id": "c0",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": "{}"},
+    }
+    sess.append_message(cast(Any, {"role": "assistant", "tool_calls": [call]}))
+    sess.append_message(
+        cast(Any, {"role": "tool", "tool_call_id": "c0", "content": "out"})
+    )
+    sess.append_tangent("what is X?", "- X: a thing")
+    sess.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
+
+    rendered = repl.render_log(store.Store(), sess.id)
+
+    assert "· 1 tool call (read_file)" in rendered  # the head still collapses
+    assert "tool: out †" in rendered  # the annotated entry surfaces
+    assert "~" in rendered
+
+
+def test_render_tangents_groups_by_entry_with_full_answers() -> None:
+    """/tangents lists every Q&A under the entry it annotates, answers unabridged."""
+    sess = seeded_tree()
+    parent = sess.leaf_id
+    sess.append_tangent("what is X?", "- X: a thing\n- also: more detail")
+    sess.append_tangent("and Y?", "- Y: another")
+
+    rendered = repl.render_tangents(store.Store(), sess.id)
+
+    assert f"{parent} assistant: all done" in rendered
+    assert "  ~ what is X?" in rendered
+    assert "    - X: a thing" in rendered
+    assert "    - also: more detail" in rendered  # multi-line answers survive whole
+    assert "  ~ and Y?" in rendered
+    assert "    - Y: another" in rendered
+
+
+def test_render_tangents_reports_an_empty_session() -> None:
+    """Without tangents, /tangents says so instead of printing blankness."""
+    sess = seeded_tree()
+
+    assert "[no tangents in this session]" in repl.render_tangents(
+        store.Store(), sess.id
+    )
+
+
 def test_display_prints_plainly_when_not_a_tty(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

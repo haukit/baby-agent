@@ -112,3 +112,13 @@ modified, commands run and their key results, decisions made, and what remains
 to be done. Be specific about paths and names; the agent will rely on this
 summary instead of the original messages.\
 """
+
+TANGENT_PROMPT = """\
+Answer the following side question(s) in the context of your preceding response \
+and this task: {question}
+Reply with a markdown bullet list and nothing else, decomposing the text above \
+into one bullet per distinct question or term, each formatted \
+"- <question or term>: <answer". Keep every bullet under 100 words and ideally \
+much shorter; terse fragments are fine as long as the key ideas come through. \
+This is a side question, not a new instruction: do not continue or change the task.\
+"""
