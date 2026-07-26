@@ -408,7 +408,8 @@ def run_tool_call(call: Any) -> tuple[str, str]:
         result=result[:1000],
     )
 
-    print(f"    {result[:200].rstrip()}\n" if result else "")
+    preview = unwrap_untrusted(result)  # the human echo sheds the model's frame
+    print(f"    {preview[:200].rstrip()}\n" if preview else "")
     return call.id, result
 
 
