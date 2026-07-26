@@ -310,3 +310,30 @@ def test_display_pages_tall_output_on_a_tty(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert paged["argv"] == ["less", "-RFX"]
     assert paged["text"] == b"x\n" * 10
+
+
+def test_slash_memory_needs_no_session(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """/memory is project-scoped: it works before any session exists."""
+    active_store = store.Store()
+    active_store.remember("prefers tabs")
+    feed_input(monkeypatch, ["/memory", "/quit"])
+
+    repl.repl(active_store, None)
+
+    out = capsys.readouterr().out
+    assert "[memory file: /" in out  # an absolute path
+    assert str(active_store.memory_path()) in out
+    assert "- prefers tabs" in out
+
+
+def test_slash_memory_reports_an_empty_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With nothing saved, /memory says so instead of printing blankness."""
+    feed_input(monkeypatch, ["/memory", "/quit"])
+
+    repl.repl(store.Store(), None)
+
+    assert "[no notes saved for this project]" in capsys.readouterr().out

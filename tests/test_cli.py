@@ -55,6 +55,23 @@ def test_resume_with_a_fork_point() -> None:
     assert args.resume == "run-1" and args.at == "abc123"
 
 
+def test_memory_mode_prints_the_memory_file(
+    monkeypatch: pytest.MonkeyPatch,
+    cli_env: Path,
+    ran: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """-- memory prints the project memory without needing an API key."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    store.Store().remember("prefers tabs")
+
+    invoke(monkeypatch, "--memory")
+
+    out = capsys.readouterr().out
+    assert "- prefers tabs" in out
+    assert ran == []  # no run happened
+
+
 def test_log_mode_names_a_session() -> None:
     """--log asks for a session's tree and implies no task or resume."""
     args = cli.parse_args(["--log", "run-1"])

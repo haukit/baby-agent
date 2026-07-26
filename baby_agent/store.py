@@ -69,7 +69,7 @@ class Store:
         """One project's session directory."""
         return config.DATA_DIR / "sessions" / (slug or slug_of(config.PROJECT))
 
-    def _memory_path(self) -> Path:
+    def memory_path(self) -> Path:
         """The current project's memory file."""
         return config.DATA_DIR / "memory" / f"{slug_of(config.PROJECT)}.md"
 
@@ -94,7 +94,7 @@ class Store:
 
     def load_memory(self) -> str:
         """Return the current project's saved memory notes."""
-        path = self._memory_path()
+        path = self.memory_path()
         if not path.is_file():
             return ""
         return path.read_text().strip()
@@ -113,7 +113,7 @@ class Store:
         if note in existing:
             return f"Already in memory: {note}"
 
-        path = self._memory_path()
+        path = self.memory_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as f:
             f.write(f"- {note}\n")

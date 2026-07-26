@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover
 HELP = """
 /help           show this help
 /log [full]     print the session tree (full shows every entry)
+/memory         print the project's memory file and its contents
 /fork ENTRY_ID  move the leaf to an earlier entry; the next message forks there
 /compact        force a compaction of the context
 /cost           show the session's lifetime counters
@@ -146,6 +147,13 @@ def print_log(active_store: store.Store, session_id: str, full: bool = False) ->
     _display(render_log(active_store, session_id, full))
 
 
+def print_memory(active_store: store.Store) -> None:
+    """Print the project's memory file path and its saved notes."""
+    print(f"[memory file: {active_store.memory_path().resolve()}]")
+    notes = active_store.load_memory()
+    print(notes if notes else "[no notes saved for this project]")
+
+
 def install_recorder(active_store: store.Store, session_id: str) -> None:
     """Route trace events to the session's trace file."""
     trace_path = active_store.trace_path(session_id)
@@ -200,6 +208,8 @@ def _dispatch(
         return False
     if command == "/help":
         print(HELP)
+    elif command == "/memory":  # project-scoped, so no session is needed
+        print_memory(active_store)
     elif command in ("/log", "/fork", "/compact", "/cost", "/quit") and sess is None:
         print("[no session yet; type a task first]")
     elif command == "/log":

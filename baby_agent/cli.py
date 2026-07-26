@@ -15,6 +15,7 @@ class Args:
     at: str | None
     log: str | None
     full: bool
+    memory: bool
 
 
 def parse_args(argv: list[str]) -> Args:
@@ -28,6 +29,9 @@ def parse_args(argv: list[str]) -> Args:
         "--resume", metavar="SESSION_ID", help="resume a saved session by id"
     )
     mode.add_argument("--log", metavar="SESSION_ID", help="print a session's tree")
+    mode.add_argument(
+        "--memory", action="store_true", help="print the project's memory file"
+    )
 
     parser.add_argument(
         "-m", "--message", help="new instruction to inject when resuming"
@@ -56,6 +60,7 @@ def parse_args(argv: list[str]) -> Args:
         at=ns.at,
         log=ns.log,
         full=ns.full,
+        memory=ns.memory,
     )
 
 
@@ -63,6 +68,10 @@ def main() -> None:
     """Entry point: one-shot on a task or resume, the REPL otherwise."""
     args = parse_args(sys.argv[1:])
     active_store = store.Store()
+
+    if args.memory:
+        repl.print_memory(active_store)
+        return
 
     if args.log is not None:
         try:
