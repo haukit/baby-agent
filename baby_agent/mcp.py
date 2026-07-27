@@ -58,16 +58,16 @@ def load_server_configs(path: Path) -> list[ServerConfig]:
     return [_parse_server(path, name, spec) for name, spec in servers.items()]
 
 
-def _parse_server(path: Path, name: str, spec: dict[Any]) -> ServerConfig:
+def _parse_server(path: Path, name: str, spec: Any) -> ServerConfig:
     """Validate a server entry."""
     if not _SERVER_NAME_RE.match(name):
         raise ValueError(
             f"{path}: server name {name!r} must match [A-Za-z0-9-]+ "
-            f"(no underscores, so namespaced tool names split unambiguously.)"
+            "(no underscores, so namespaced tool names split unambiguously.)"
         )
 
     if not isinstance(spec, dict) or not isinstance(spec.get("command"), str):
-        raise ValueError(f'{path}: server {name!r} must needs a string "command".')
+        raise ValueError(f'{path}: server {name!r} needs a string "command".')
 
     args = spec.get("args", [])
     env = spec.get("env", {})
@@ -78,7 +78,7 @@ def _parse_server(path: Path, name: str, spec: dict[Any]) -> ServerConfig:
         and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
     ):
         raise ValueError(
-            f'{path}: server {name!r} "env" must may string names to string values.'
+            f'{path}: server {name!r} "env" must map string names to string values.'
         )
 
     return ServerConfig(
