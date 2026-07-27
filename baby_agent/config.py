@@ -79,6 +79,16 @@ SANDBOX_NETWORK = os.environ.get("AGENT_SANDBOX_NETWORK", "none")
 SANDBOX_MEMORY = "512m"
 SANDBOX_CPUS = "1.0"
 
+# --- MCP ---
+# Stdio MCP servers declared in .mcp.json (in WORKDIR) are connected for the
+# process lifetime; their tools join the tool list under mcp__<server>__ names.
+# The startup timeout is separate from the per-call timeout because npx-style
+# launches may download a package on first run.
+
+MCP_CONFIG_PATH = WORKDIR / (os.environ.get("AGENT_MCP_CONFIG_PATH") or ".mcp.json")
+MCP_STARTUP_TIMEOUT_SECONDS = _int_from_env("AGENT_MCP_STARTUP_TIMEOUT_SECONDS", 30)
+MCP_TOOL_TIMEOUT_SECONDS = _int_from_env("AGENT_MCP_TOOL_TIMEOUT_SECONDS", 60)
+
 # --- Persistence ---
 # Every session's files live in one central directory, grouped by project,
 # so nothing is written into the project folder itself. AGENT_DATA_DIR

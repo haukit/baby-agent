@@ -3,7 +3,7 @@ from typing import Any
 
 from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageParam
 
-from baby_agent import config, context, llm, tools, tracing
+from baby_agent import config, context, llm, mcp, tools, tracing
 from baby_agent.session import Session
 
 
@@ -15,6 +15,7 @@ class Run:
         self.session = session
 
         self.client = llm.make_client()
+        self.tools = tools.TOOLS + mcp.tool_params()
 
         self.tokens_used = 0
         self.iterations = 0
@@ -40,7 +41,7 @@ class Run:
             self.client,
             model=config.MODEL,
             messages=self.messages,
-            tools=tools.TOOLS,
+            tools=self.tools,
             tool_choice=config.FINISH_TOOL_CHOICE if self.forcing_finish else "auto",
         )
         self._last_usage = resp.usage
@@ -131,7 +132,7 @@ class Run:
             self.client,
             model=config.MODEL,
             messages=self.messages,
-            tools=tools.TOOLS,
+            tools=self.tools,
             tool_choice="none",
         )
 

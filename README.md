@@ -45,9 +45,9 @@ point of the sandbox, and its path names the project that the session is filed u
 
 ## Features
 
-- Sessions are append-only trees of "entries", where an entry is one message (a user instruction, an agent reply,
-  or a tool result), a compaction summary, or a pointer move; forking just moves the pointer, and every branch
-  ever spawned stays replayable.
+- Sessions are append-only trees of "entries", where an entry is one message (a user instruction, an agent reply, or a
+  tool result), a compaction summary, or a pointer move; forking just moves the pointer, and every branch ever spawned
+  stays replayable.
 - You can fork back to any entry, not just earlier user instructions. This means you can do things like branch from the
   middle of a tool-use loop. Forking to a user instruction lands just before it, so your next message replaces it.
 - Compaction is an entry in the session, not a rewrite of context, so you can fork to an entry before a compaction point
@@ -61,6 +61,11 @@ point of the sandbox, and its path names the project that the session is filed u
 - Security: path jail, allowlisted shell with human approval, untrusted framing of tool output, Docker sandbox.
 - When loading a session, the branch is snapped back to the last protocol-valid boundary, so you can always resume after
   a crash or termination.
+- MCP support: stdio servers declared per project in the working directory's
+  `.mcp.json` ([find servers](https://github.com/modelcontextprotocol/servers)) plug in as `mcp__<server>__<tool>`
+  tools. Servers are treated as semi-trusted: they launch with a minimal environment that excludes the agent's
+  credentials, their output gets the same untrusted-data framing as file and shell output, and a server's calls are
+  gated behind human approval. To sandbox a server, you can declare its command as `docker run -i ...`.
 - Benchmarking code included: a [Harbor](https://github.com/harbor-framework/harbor) adapter runs the agent against
   Terminal-Bench 2.0 (see [bench/README.md](bench/README.md) for further details).
 
@@ -76,6 +81,7 @@ point of the sandbox, and its path names the project that the session is filed u
 | `AGENT_SANDBOX_IMAGE`   | `python:3.13-slim` | Sandbox container image                         |
 | `AGENT_SANDBOX_NETWORK` | `none`             | Container network mode                          |
 | `AGENT_AUTO_APPROVE`    | unset              | `1` skips approval prompts (for headless evals) |
+| `AGENT_MCP_CONFIG`      | `.mcp.json`        | MCP server config file, relative to the workdir |
 
-More parameters (iteration cap, token budget, compaction threshold, timeouts, parallelism, pricing) can be found in
-`baby_agent/config.py`.
+More parameters (iteration cap, token budget, compaction threshold, timeouts, parallelism, pricing, MCP timeouts) can be
+found in `baby_agent/config.py`.

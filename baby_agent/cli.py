@@ -4,7 +4,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
-from baby_agent import agent, config, context, llm, repl, session, store, tracing
+from baby_agent import agent, config, context, llm, mcp, repl, session, store, tracing
 
 
 @dataclass
@@ -152,41 +152,46 @@ def main() -> None:
         return
 
     repl.install_recorder(active_store, session_id)
-    tracing.emit(
-        "run_start",
-        task=str(sess.messages()[1].get("content", ""))[:500],
-        model=config.MODEL,
-        resumed=args.resume is not None,
-        redirect=args.message,
-        forked_at=args.at,
-        # Record how the run was configured, so a trace explains its own behaviour
-        # rather than leaving it to be inferred from which commands succeeded.
-        sandbox=config.SANDBOX,
-    )
 
-    print(f"[session {session_id}]; trace: {active_store.trace_path(session_id)}")
-
-    try:
-        print(f"\n{agent.run_agent(sess)}")
-    except KeyboardInterrupt:
+    # Servers connect after the recorder so their connect events are traced,
+    # and before run_start so the emit can record which ones came up.
+    with mcp.connected():
         tracing.emit(
-            "run_end",
-            outcome="interrupted",
-            cost_usd=sess.stats().cost_usd,
+            "run_start",
+            task=str(sess.messages()[1].get("content", ""))[:500],
+            model=config.MODEL,
+            resumed=args.resume is not None,
+            redirect=args.message,
+            forked_at=args.at,
+            # Record how the run was configured, so a trace explains its own behaviour
+            # rather than leaving it to be inferred from which commands succeeded.
+            sandbox=config.SANDBOX,
+            mcp_servers=mcp.server_names(),
         )
 
-        print(
-            f"\n[interrupted; resume with: baby-agent --resume {session_id} "
-            f'--message ["optional new instruction"], or fork an earlier point with '
-            f"--at ENTRY_ID (ids: --log {session_id})]"
-        )
-    except Exception as e:
-        tracing.emit(
-            "run_end",
-            outcome="crashed",
-            error=repr(e),
-            cost_usd=sess.stats().cost_usd,
-        )
-        raise
-    finally:
-        print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
+        print(f"[session {session_id}]; trace: {active_store.trace_path(session_id)}")
+
+        try:
+            print(f"\n{agent.run_agent(sess)}")
+        except KeyboardInterrupt:
+            tracing.emit(
+                "run_end",
+                outcome="interrupted",
+                cost_usd=sess.stats().cost_usd,
+            )
+
+            print(
+                f"\n[interrupted; resume with: baby-agent --resume {session_id} "
+                f'--message ["optional new instruction"], or fork an earlier point with '
+                f"--at ENTRY_ID (ids: --log {session_id})]"
+            )
+        except Exception as e:
+            tracing.emit(
+                "run_end",
+                outcome="crashed",
+                error=repr(e),
+                cost_usd=sess.stats().cost_usd,
+            )
+            raise
+        finally:
+            print(f"[session cost: ${sess.stats().cost_usd:.4f}]")

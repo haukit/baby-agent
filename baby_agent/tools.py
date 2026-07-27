@@ -11,7 +11,7 @@ from typing import Any
 
 from openai.types.chat import ChatCompletionFunctionToolParam
 
-from baby_agent import config, sandbox, tracing
+from baby_agent import config, mcp, sandbox, tracing
 from baby_agent.errors import ToolError
 from baby_agent.store import Store
 
@@ -373,6 +373,9 @@ def execute_tool(name: str, arguments: str) -> str:
     except json.JSONDecodeError as e:
         return f"Error: tool arguments were not valid JSON: {e}"
 
+    if mcp.registry is not None and mcp.registry.owns(name):
+        return _execute_mcp_tool(name, args, arguments)
+
     fn = TOOL_FUNCTIONS.get(name)
     if fn is None:
         return f"Error: unknown tool {name!r}. Available: {', '.join(TOOL_FUNCTIONS)}."
@@ -387,6 +390,24 @@ def execute_tool(name: str, arguments: str) -> str:
         return f"Error: {e!r}"
 
 
+def _execute_mcp_tool(name: str, args: Any, arguments: str) -> str:
+    """Route one namespaced tool call to the active MCP registry."""
+    assert mcp.registry is not None
+
+    if not isinstance(args, dict):
+        return f"Error: bad arguments for {name}: expected a JSON object."
+
+    if mcp.registry.requires_approval(name) and not approve(
+        f"{name}: {arguments[:200]}"
+    ):
+        return "Error: the user declined this tool call. Ask for guidance or try a different approach."
+
+    try:
+        return mcp.registry.call(name, args)
+    except ToolError as e:
+        return f"Error: {e}"
+
+
 def run_tool_call(call: Any) -> tuple[str, str]:
     """Execute one function tool call and return (tool_call_id, framed_result)."""
     fn = call.function
@@ -395,7 +416,7 @@ def run_tool_call(call: Any) -> tuple[str, str]:
     start = time.monotonic()
     result = truncate(execute_tool(fn.name, fn.arguments), config.MAX_TOOL_RESULT_CHARS)
     is_error = result.startswith("Error:")
-    if fn.name in UNTRUSTED_TOOLS and not is_error:
+    if is_untrusted(fn.name) and not is_error:
         result = wrap_untrusted(fn.name, result)
 
     tracing.emit(
@@ -428,6 +449,11 @@ def execute_tool_calls(calls: list[Any]) -> list[tuple[str, str]]:
 UNTRUSTED_TOOLS = {"read_file", "run_shell"}
 _UNTRUSTED_OPEN = "<<<UNTRUSTED_DATA>>>"
 _UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>"
+
+
+def is_untrusted(name: str) -> bool:
+    """True when a tool's output is external data needing the untrusted frame."""
+    return name in UNTRUSTED_TOOLS or name.startswith("mcp__")
 
 
 def wrap_untrusted(source: str, content: str) -> str:

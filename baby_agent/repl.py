@@ -10,7 +10,7 @@ import subprocess
 import sys
 from datetime import datetime
 
-from baby_agent import agent, config, context, llm, session, store, tools, tracing
+from baby_agent import agent, config, context, llm, mcp, session, store, tools, tracing
 
 try:  # line editing and input history for input(); absent on some platforms
     import readline  # noqa: F401
@@ -324,21 +324,23 @@ def repl(active_store: store.Store, sess: session.Session | None) -> None:
     if sess is not None:
         install_recorder(active_store, sess.id)
 
-    while True:
-        try:
-            line = input("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-
-        if not line:
-            continue
-        if line.startswith("/"):
-            if not _dispatch(active_store, sess, line):
+    # One connection for the whole REPL
+    with mcp.connected():
+        while True:
+            try:
+                line = input("\n> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
                 break
-            continue
 
-        sess = _run_turn(active_store, sess, line)
+            if not line:
+                continue
+            if line.startswith("/"):
+                if not _dispatch(active_store, sess, line):
+                    break
+                continue
+
+            sess = _run_turn(active_store, sess, line)
 
     if sess is not None:
         print(f"[session {sess.id}; resume with: baby-agent --resume {sess.id}]")

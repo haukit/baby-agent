@@ -41,6 +41,14 @@ def prefix_shas(messages: list[ChatCompletionMessageParam]) -> list[str]:
     return digests
 
 
+def tool_shas(tools: Any) -> str | None:
+    """Digest of a call's tool list; a change would explain a broken cache prefix."""
+    if tools is None:
+        return None
+    encoded = json.dumps(tools, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:12]
+
+
 def to_assistant_param(
     message: ChatCompletionMessage,
 ) -> ChatCompletionAssistantMessageParam:
@@ -134,6 +142,7 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
             cost_usd=round(cost, 6),
             finish_reason=resp.choices[0].finish_reason,
             prefix_shas=prefix_shas(kwargs.get("messages", [])),
+            tool_shas=tool_shas(kwargs.get("tools", [])),
         )
         return resp
 

@@ -5,6 +5,7 @@ description = "A minimal tool-calling agent"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "mcp>=1.28.1",
     "openai>=2.45.0",
     "platformdirs>=4.10.1",
 ]
