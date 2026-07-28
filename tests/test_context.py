@@ -37,9 +37,13 @@ def test_frame_untrusted_tool_output_neutralises_forged_close_markers() -> None:
     assert wrapped.rstrip().endswith(context._UNTRUSTED_CLOSE)
 
 
-def test_only_external_tools_are_marked_untrusted() -> None:
-    """File and shell output is untrusted; the model's own tools are not."""
-    assert tools.UNTRUSTED_TOOLS == {"read_file", "run_shell"}
+def test_tool_output_trust_classification() -> None:
+    """File, shell, and MCP output is untrusted; builtin confirmations are not."""
+    assert tools._tool_output_is_untrusted("read_file")
+    assert tools._tool_output_is_untrusted("run_shell")
+    assert tools._tool_output_is_untrusted("mcp__docs__lookup")
+    assert not tools._tool_output_is_untrusted("write_file")
+    assert not tools._tool_output_is_untrusted("remember")
 
 
 def test_seed_session_without_memory_is_system_and_task() -> None:

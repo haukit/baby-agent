@@ -309,7 +309,7 @@ def execute_tool_call(
         is_error = True
 
     result = context.limit_tool_output(result, config.MAX_TOOL_RESULT_CHARS)
-    if is_untrusted(fn.name) and not is_error:
+    if _tool_output_is_untrusted(fn.name) and not is_error:
         result = context.frame_untrusted_tool_output(fn.name, result)
 
     tracing.emit(
@@ -349,9 +349,6 @@ def execute_tool_calls(
         )
 
 
-UNTRUSTED_TOOLS = {"read_file", "run_shell"}
-
-
-def is_untrusted(name: str) -> bool:
-    """True when a tool's output is external data needing the untrusted frame."""
-    return name in UNTRUSTED_TOOLS or name.startswith("mcp__")
+def _tool_output_is_untrusted(name: str) -> bool:
+    """True when a tool returns external data requiring an untrusted frame."""
+    return name in ("read_file", "run_shell") or name.startswith("mcp__")
