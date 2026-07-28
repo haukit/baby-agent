@@ -1,7 +1,7 @@
-"""A line-based REPL running one run per prompt.
+"""Interactive REPL over one persistent session.
 
-Each submitted line is one run over the same session; slash
-commands operate on the session between runs."""
+Each submitted prompt starts one agent run. Slash commands inspect or mutate
+session state between runs without becoming part of the model conversation."""
 
 import os
 import shlex
@@ -10,7 +10,9 @@ import subprocess
 import sys
 from datetime import datetime
 
-from baby_agent import agent, config, context, llm, mcp, session, store, tools, tracing
+from baby_agent import agent, config, context, llm, mcp, tools, tracing
+from baby_agent.session import COMPACTION, LEAF, MESSAGE, TANGENT, Entry, Session
+from baby_agent.store import Store
 
 try:  # line editing and input history for input(); absent on some platforms
     import readline  # noqa: F401
@@ -34,11 +36,11 @@ def _oneline(text: str) -> str:
     return " ".join(text.split())
 
 
-def _preview(entry: session.Entry) -> str:
-    """One line describing an entry for the tree listing."""
-    if entry.type == session.COMPACTION:
+def _preview(entry: Entry) -> str:
+    """Build a compact label for one visible session-tree entry."""
+    if entry.type == COMPACTION:
         return f"compaction: {entry.data.get('summary', '')[:60]}"
-    if entry.type == session.TANGENT:
+    if entry.type == TANGENT:
         return f"tangent: {_oneline(str(entry.data.get('question', '')))[:60]}"
 
     message = entry.data
@@ -52,9 +54,9 @@ def _preview(entry: session.Entry) -> str:
     return f"{role}: {content[:60]}"
 
 
-def _is_loop_entry(entry: session.Entry) -> bool:
-    """True for the entries of a tool-use stretch: tool calls and their results."""
-    if entry.type != session.MESSAGE:
+def _is_loop_entry(entry: Entry) -> bool:
+    """Return whether this entry is routine assistant/tool-loop traffic."""
+    if entry.type != MESSAGE:
         return False
     role = entry.data.get("role")
     return role == "tool" or (
@@ -62,50 +64,57 @@ def _is_loop_entry(entry: session.Entry) -> bool:
     )
 
 
-def render_log(active_store: store.Store, session_id: str, full: bool = False) -> str:
-    """Render a session's tree with entry ids, so fork targets can be chosen."""
-    entries = [
-        session.Entry.from_dict(d) for d in active_store.load_entries(session_id)
-    ]
-    leaf_id = session.leaf_of(entries)
+def render_log(session: Session, full: bool = False) -> str:
+    """Render the session tree, collapsing routine tool traffic by default.
 
-    children: dict[str | None, list[session.Entry]] = {}
-    for entry in entries:
-        if entry.type == session.LEAF:
-            continue  # pointer moves are bookkeeping, not positions
+    Entry ids are shown so the user can choose a /fork target; full=True
+    disables collapsing and shows every stored position."""
+    leaf_id = session.leaf_id
+
+    # Re-index the append-only entry log by parent so it can be walked as a tree.
+    children: dict[str | None, list[Entry]] = {}
+    for entry in session.entries:
+        if entry.type == LEAF:
+            # LEAF entries only record pointer moves and so are not positions in the tree.
+            continue
         children.setdefault(entry.parent_id, []).append(entry)
 
-    tangent_parents = {e.parent_id for e in entries if e.type == session.TANGENT}
+    # Mark nodes with side questions so the compact view can flag them.
+    tangent_parents = {e.parent_id for e in session.entries if e.type == TANGENT}
 
     lines: list[str] = []
 
-    def emit(entry: session.Entry, depth: int) -> None:
-        """Add one entry's line at the given indent."""
+    def emit(entry: Entry, depth: int) -> None:
+        """Emit one tree node with tangent and current-leaf markers."""
         asked = " †" if entry.id in tangent_parents else ""
         marker = "  <- leaf" if entry.id == leaf_id else ""
         lines.append(f"{'  ' * depth}{entry.id} {_preview(entry)}{asked}{marker}")
 
-    def emit_tangents(tangents: list[session.Entry], depth: int) -> None:
-        """List an entry's side Q&As; the full view adds each answer's preview."""
+    def emit_tangents(tangents: list[Entry], depth: int) -> None:
+        """Emit side Q&As beneath their parent; full mode also previews answers."""
         for tangent in tangents:
             lines.append(f"{'  ' * depth}~ {tangent.id}: {_preview(tangent)}")
             if full:
                 answer = _oneline(str(tangent.data.get("answer", "")))
                 lines.append(f"{'  ' * depth}  {answer[:60]}")
 
-    def walk(entry: session.Entry | None, depth: int) -> None:
-        """Render a linear stretch in one column, nesting only at branch points."""
-        pending: list[session.Entry] = []
+    def walk(entry: Entry | None, depth: int) -> None:
+        """Walk linear history in-place, recursing only when the session forks."""
+        # Compact mode buffers routine tool traffic until there is something
+        # important to show, then replaces the whole stretch with one summary.
+        pending: list[Entry] = []
 
         def flush() -> None:
-            """Collapse the gathered tool-use stretch into one summary line."""
+            """Emit one summary for the buffered tool-use stretch, then clear it."""
             if not pending:
                 return
+
             names: dict[str, int] = {}
             for e in pending:
                 for tc in e.data.get("tool_calls") or []:
                     name = tc["function"]["name"]
                     names[name] = names.get(name, 0) + 1
+
             total = sum(names.values())
             if total:
                 summary = ", ".join(
@@ -115,13 +124,19 @@ def render_log(active_store: store.Store, session_id: str, full: bool = False) -
                 what = f"{total} tool call{'s' if total > 1 else ''} ({summary})"
             else:
                 what = f"{len(pending)} tool result{'s' if len(pending) > 1 else ''}"
+
             lines.append(f"{'  ' * depth}· {what}  ..{pending[-1].id}")
             pending.clear()
 
         while entry is not None:
             kids = children.get(entry.id, [])
-            tangents = [k for k in kids if k.type == session.TANGENT]
-            mains = [k for k in kids if k.type != session.TANGENT]
+
+            # Tangents hang beside history; only non-tangent children continue it.
+            tangents = [k for k in kids if k.type == TANGENT]
+            mains = [k for k in kids if k.type != TANGENT]
+
+            # Never collapse a branch point, the current leaf, or an entry with
+            # tangents: each carries information the compact tree needs to show.
             collapsible = (
                 not full
                 and _is_loop_entry(entry)
@@ -136,12 +151,16 @@ def render_log(active_store: store.Store, session_id: str, full: bool = False) -
                 emit(entry, depth)
                 emit_tangents(tangents, depth + 1)
 
+            # Continue iteration when along a single path.
             if len(mains) == 1:
                 entry = mains[0]
                 continue
+
+            # Recurse only where paths split.
             flush()
             for kid in mains:
                 walk(kid, depth + 1)
+
             return
 
     for root in children.get(None, []):
@@ -151,7 +170,7 @@ def render_log(active_store: store.Store, session_id: str, full: bool = False) -
 
 
 def _display(text: str) -> None:
-    """Print, or page when the text is taller than the terminal on a tty."""
+    """Show text directly, or page it when interactive output will not fit."""
     height = text.count("\n") + 1
     if sys.stdout.isatty() and height > shutil.get_terminal_size().lines:
         pager = os.environ.get("PAGER") or "less -RFX"
@@ -159,25 +178,22 @@ def _display(text: str) -> None:
             subprocess.run(shlex.split(pager), input=text.encode())
             return
         except OSError:
-            pass  # no pager available; fall back to plain printing
+            pass  # Pager unavailable; fall back to plain printing.
     print(text, end="")
 
 
-def print_log(active_store: store.Store, session_id: str, full: bool = False) -> None:
+def print_log(session: Session, full: bool = False) -> None:
     """Render the session tree and show it, paging when it outgrows the screen."""
-    _display(render_log(active_store, session_id, full))
+    _display(render_log(session, full))
 
 
-def render_tangents(active_store: store.Store, session_id: str) -> str:
-    """Render a session's tangent Q&As with full answers, grouped by entry."""
-    entries = [
-        session.Entry.from_dict(d) for d in active_store.load_entries(session_id)
-    ]
-    by_id = {e.id: e for e in entries}
+def render_tangents(session: Session) -> str:
+    """Render every tangent beside the session position where it was asked."""
+    by_id = {e.id: e for e in session.entries}
 
-    groups: dict[str | None, list[session.Entry]] = {}
-    for entry in entries:
-        if entry.type == session.TANGENT:
+    groups: dict[str | None, list[Entry]] = {}
+    for entry in session.entries:
+        if entry.type == TANGENT:
             groups.setdefault(entry.parent_id, []).append(entry)
 
     if not groups:
@@ -196,39 +212,35 @@ def render_tangents(active_store: store.Store, session_id: str) -> str:
     return "\n".join(lines)
 
 
-def print_tangents(active_store: store.Store, session_id: str) -> None:
-    """Render a session's tangent Q&As."""
-    _display(render_tangents(active_store, session_id))
+def print_tangents(session: Session) -> None:
+    """Show the session's saved tangent questions and answers."""
+    _display(render_tangents(session))
 
 
-def print_memory(active_store: store.Store) -> None:
+def print_memory(store: Store) -> None:
     """Print the project's memory file path and its saved notes."""
-    print(f"[memory file: {active_store.memory_path().resolve()}]")
-    notes = active_store.load_memory()
+    print(f"[memory file: {store.memory_path().resolve()}]")
+    notes = store.load_memory()
     print(notes if notes else "[no notes saved for this project]")
 
 
-def install_recorder(active_store: store.Store, session_id: str) -> None:
+def install_recorder(session: Session) -> None:
     """Route trace events to the session's trace file."""
-    trace_path = active_store.trace_path(session_id)
+    trace_path = session.store.trace_path(session.id)
     tracing.recorder = tracing.Recorder([tracing.JsonlSink(trace_path)])
 
 
-def _run_turn(
-    active_store: store.Store, sess: session.Session | None, line: str
-) -> session.Session:
-    """Run one agent run on the instruction, creating the session if needed."""
-    first = sess is None
-    if sess is None:
+def _run_turn(store: Store, session: Session | None, line: str) -> Session:
+    """Run one prompt against the session, creating that session on the first turn."""
+    first = session is None
+    if session is None:
         session_id = datetime.today().strftime("%Y%m%d-%H%M%S")
-        memory = active_store.load_memory()
-        sess = session.Session.begin(
-            session_id, active_store, context.build_messages(line, memory)
-        )
-        install_recorder(active_store, session_id)
+        memory = store.load_memory()
+        session = Session.begin(session_id, store, context.build_messages(line, memory))
+        install_recorder(session)
         print(f"[session {session_id}]")
     else:
-        sess.append_message({"role": "user", "content": line})
+        session.append_message({"role": "user", "content": line})
 
     tracing.emit(
         "run_start",
@@ -241,20 +253,20 @@ def _run_turn(
     )
 
     try:
-        print(f"\n{agent.run_agent(sess)}")
+        print(f"\n{agent.run_agent(session)}")
     except KeyboardInterrupt:
-        tracing.emit("run_end", outcome="interrupted", cost_usd=sess.stats().cost_usd)
+        tracing.emit(
+            "run_end", outcome="interrupted", cost_usd=session.stats().cost_usd
+        )
         print("\n[run interrupted]")
 
-    print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
+    print(f"[session cost: ${session.stats().cost_usd:.4f}]")
 
-    return sess
+    return session
 
 
-def _dispatch(
-    active_store: store.Store, sess: session.Session | None, line: str
-) -> bool:
-    """Handle one slash command; return False when the REPL should exit."""
+def _dispatch(store: Store, session: Session | None, line: str) -> bool:
+    """Execute one REPL-only command; return False only when it requests exit."""
     parts = line.split()
     command = parts[0]
 
@@ -262,69 +274,72 @@ def _dispatch(
         return False
     if command == "/help":
         print(HELP)
-    elif command == "/memory":  # project-scoped, so no session is needed
-        print_memory(active_store)
+    elif command == "/memory":
+        # Memory belongs to the project rather than a particular session.
+        print_memory(store)
+    # The remaining commands inspect or mutate session-scoped state.
     elif (
         command
         in ("/log", "/fork", "/tangent", "/tangents", "/compact", "/cost", "/quit")
-        and sess is None
+        and session is None
     ):
         print("[no session yet; type a task first]")
     elif command == "/log":
-        assert sess is not None
-        print_log(active_store, sess.id, full=len(parts) > 1 and parts[1] == "full")
+        assert session is not None
+        print_log(session, full=len(parts) > 1 and parts[1] == "full")
     elif command == "/cost":
-        assert sess is not None
-        stats = sess.stats()
+        assert session is not None
+        stats = session.stats()
         print(
-            f"[session {sess.id}: ${stats.cost_usd:.4f}, "
+            f"[session {session.id}: ${stats.cost_usd:.4f}, "
             f"{stats.tokens_used} tokens, {stats.iterations} iterations]"
         )
     elif command == "/fork":
-        assert sess is not None
+        assert session is not None
         if len(parts) != 2:
             print("[usage: /fork ENTRY_ID; ids: /log]")
         else:
             try:
-                landed = sess.move_to(parts[1])
+                landed = session.move_to(parts[1])
                 print(f"[leaf moved to {landed}]")
             except (LookupError, ValueError) as e:
                 print(f"[cannot fork: {e}]")
     elif command == "/tangent":
-        assert sess is not None
+        assert session is not None
         rest = line.split(maxsplit=1)
         question = rest[1].strip() if len(rest) > 1 else ""
         if not question:
             print("[usage: /tangent QUESTION]")
         else:
             try:
-                answer = context.tangent(llm.make_client(), sess, question)
+                answer = context.tangent(llm.make_client(), session, question)
                 print(f"\n{answer}")
                 print("[saved beside the branch; context unchanged; see /tangents]")
             except KeyboardInterrupt:
                 print("\n[tangent interrupted; nothing saved]")
     elif command == "/tangents":
-        assert sess is not None
-        print_tangents(active_store, sess.id)
+        assert session is not None
+        print_tangents(session)
     elif command == "/compact":
-        assert sess is not None
-        context.compact(llm.make_client(), sess)
-        print(f"[context is now {len(sess.messages())} messages")
+        assert session is not None
+        context.compact(llm.make_client(), session)
+        print(f"[context is now {len(session.messages())} messages")
     else:
         print(f"[unknown command {command}; /help lists commands]")
 
     return True
 
 
-def repl(active_store: store.Store, sess: session.Session | None) -> None:
-    """Drive the interactive loop until /quit, Ctrl-C, or Ctrl-D at the prompt."""
-    where = f"session {sess.id}" if sess is not None else "new session"
+def repl(store: Store, session: Session | None) -> None:
+    """Run prompts and slash commands until the user exits the interactive session."""
+    where = f"session {session.id}" if session is not None else "new session"
     print(f"baby-agent | {where} in {config.WORKDIR} | /help for commands")
 
-    if sess is not None:
-        install_recorder(active_store, sess.id)
+    if session is not None:
+        install_recorder(session)
 
-    # One connection for the whole REPL
+    # Keep one MCP registry connected across all turns instead of reconnecting
+    # and rediscovering server tools for every prompt.
     with mcp.connected():
         while True:
             try:
@@ -336,11 +351,11 @@ def repl(active_store: store.Store, sess: session.Session | None) -> None:
             if not line:
                 continue
             if line.startswith("/"):
-                if not _dispatch(active_store, sess, line):
+                if not _dispatch(store, session, line):
                     break
                 continue
 
-            sess = _run_turn(active_store, sess, line)
+            session = _run_turn(store, session, line)
 
-    if sess is not None:
-        print(f"[session {sess.id}; resume with: baby-agent --resume {sess.id}]")
+    if session is not None:
+        print(f"[session {session.id}; resume with: baby-agent --resume {session.id}]")

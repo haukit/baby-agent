@@ -4,7 +4,9 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 
-from baby_agent import agent, config, context, llm, mcp, repl, session, store, tracing
+from baby_agent import agent, config, context, llm, mcp, repl, tracing
+from baby_agent.session import Session
+from baby_agent.store import Store
 
 
 @dataclass
@@ -85,22 +87,22 @@ def parse_args(argv: list[str]) -> Args:
 def main() -> None:
     """Entry point: one-shot on a task or resume, the REPL otherwise."""
     args = parse_args(sys.argv[1:])
-    active_store = store.Store()
+    store = Store()
 
     if args.memory:
-        repl.print_memory(active_store)
+        repl.print_memory(store)
         return
 
     if args.log is not None:
         try:
-            repl.print_log(active_store, args.log, full=args.full)
+            repl.print_log(Session.load(args.log, store), full=args.full)
         except LookupError:
             sys.exit(f"No saved session {args.log!r}.")
         return
 
     if args.tangents is not None:
         try:
-            repl.print_tangents(active_store, args.tangents)
+            repl.print_tangents(Session.load(args.tangents, store))
         except LookupError:
             sys.exit(f"No saved session {args.tangents!r}.")
         return
@@ -113,13 +115,13 @@ def main() -> None:
     if args.resume is not None:
         session_id = args.resume
         try:
-            sess = session.Session.load(session_id, active_store)
+            session = Session.load(session_id, store)
         except LookupError:
             sys.exit(f"No saved session {session_id!r}.")
 
         if args.at is not None:
             try:
-                landed = sess.move_to(args.at)
+                landed = session.move_to(args.at)
             except (LookupError, ValueError) as e:
                 sys.exit(f"Cannot fork at {args.at!r}: {e}")
             if landed != args.at:
@@ -128,37 +130,37 @@ def main() -> None:
                 )
 
         if args.tangent is not None:
-            repl.install_recorder(active_store, session_id)
-            answer = context.tangent(llm.make_client(), sess, args.tangent.strip())
+            repl.install_recorder(session)
+            answer = context.tangent(llm.make_client(), session, args.tangent.strip())
             print(f"\n{answer}")
-            print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
+            print(f"[session cost: ${session.stats().cost_usd:.4f}]")
             return
 
         if args.message is None:
-            repl.repl(active_store, sess)  # resume interactively
+            repl.repl(store, session)  # resume interactively
             return
 
-        sess.append_message(context.redirect_message(args.message))
+        session.append_message(context.redirect_message(args.message))
 
     elif args.task is not None:
         session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-        memory = active_store.load_memory()
-        sess = session.Session.begin(
-            session_id, active_store, context.build_messages(args.task, memory)
+        memory = store.load_memory()
+        session = Session.begin(
+            session_id, store, context.build_messages(args.task, memory)
         )
 
     else:
-        repl.repl(active_store, None)  # no task, no resume: interactive from scratch
+        repl.repl(store, None)  # no task, no resume: interactive from scratch
         return
 
-    repl.install_recorder(active_store, session_id)
+    repl.install_recorder(session)
 
     # Servers connect after the recorder so their connect events are traced,
     # and before run_start so the emit can record which ones came up.
     with mcp.connected():
         tracing.emit(
             "run_start",
-            task=str(sess.messages()[1].get("content", ""))[:500],
+            task=str(session.messages()[1].get("content", ""))[:500],
             model=config.MODEL,
             resumed=args.resume is not None,
             redirect=args.message,
@@ -169,15 +171,15 @@ def main() -> None:
             mcp_servers=mcp.server_names(),
         )
 
-        print(f"[session {session_id}]; trace: {active_store.trace_path(session_id)}")
+        print(f"[session {session_id}]; trace: {store.trace_path(session_id)}")
 
         try:
-            print(f"\n{agent.run_agent(sess)}")
+            print(f"\n{agent.run_agent(session)}")
         except KeyboardInterrupt:
             tracing.emit(
                 "run_end",
                 outcome="interrupted",
-                cost_usd=sess.stats().cost_usd,
+                cost_usd=session.stats().cost_usd,
             )
 
             print(
@@ -190,8 +192,8 @@ def main() -> None:
                 "run_end",
                 outcome="crashed",
                 error=repr(e),
-                cost_usd=sess.stats().cost_usd,
+                cost_usd=session.stats().cost_usd,
             )
             raise
         finally:
-            print(f"[session cost: ${sess.stats().cost_usd:.4f}]")
+            print(f"[session cost: ${session.stats().cost_usd:.4f}]")

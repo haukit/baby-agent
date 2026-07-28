@@ -5,7 +5,9 @@ from typing import Any, cast
 import pytest
 from helpers import ScriptedClient, make_message, make_tool_call
 
-from baby_agent import config, llm, repl, session, store, tools
+from baby_agent import config, llm, repl, tools
+from baby_agent.session import Session
+from baby_agent.store import Store
 
 FeedItem = str | Callable[[], str]
 
@@ -36,10 +38,10 @@ def finish(call_id: str, summary: str) -> Any:
     )
 
 
-def only_session(active_store: store.Store) -> session.Session:
+def only_session(store: Store) -> Session:
     """Load the single session the REPL created during a test."""
     (path,) = (config.DATA_DIR / "sessions").glob("*/*.entries.jsonl")
-    return session.Session.load(path.name.removesuffix(".entries.jsonl"), active_store)
+    return Session.load(path.name.removesuffix(".entries.jsonl"), store)
 
 
 def test_first_message_creates_a_session_and_runs_it(
@@ -49,14 +51,14 @@ def test_first_message_creates_a_session_and_runs_it(
     install(monkeypatch, ScriptedClient([finish("c1", "did it")]))
     feed_input(monkeypatch, ["add a flag"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     out = capsys.readouterr().out
     assert "did it" in out
     assert "[session cost:" in out
 
-    sess = only_session(store.Store())
-    messages = sess.messages()
+    session = only_session(Store())
+    messages = session.messages()
     assert messages[1] == {"role": "user", "content": "add a flag"}
 
 
@@ -70,12 +72,10 @@ def test_follow_up_messages_continue_the_same_session(
     )
     feed_input(monkeypatch, ["first task", "also do this"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert len(list((config.DATA_DIR / "sessions").glob("*/*.entries.jsonl"))) == 1
-    contents = [
-        str(m.get("content", "")) for m in only_session(store.Store()).messages()
-    ]
+    contents = [str(m.get("content", "")) for m in only_session(Store()).messages()]
     assert "also do this" in contents
 
 
@@ -85,7 +85,7 @@ def test_slash_commands_without_a_session_are_friendly(
     """/log before any message explains itself instead of crashing."""
     feed_input(monkeypatch, ["/log", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert "[no session yet" in capsys.readouterr().out
 
@@ -96,7 +96,7 @@ def test_unknown_slash_command_points_at_help(
     """A typo'd command names itself and points at /help."""
     feed_input(monkeypatch, ["/frok abc", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert "[unknown command /frok" in capsys.readouterr().out
 
@@ -112,15 +112,15 @@ def test_slash_fork_moves_the_leaf_and_grows_a_sibling(
 
     def fork_command() -> str:
         """Fork at the finish reply, computed after the first run persisted."""
-        finish_reply = only_session(store.Store()).entries[2]
+        finish_reply = only_session(Store()).entries[2]
         return f"/fork {finish_reply.id}"
 
     feed_input(monkeypatch, ["the task", fork_command, "try B instead"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert "[leaf moved to" in capsys.readouterr().out
-    messages = only_session(store.Store()).messages()
+    messages = only_session(Store()).messages()
     contents = [str(m.get("content", "")) for m in messages]
     assert "try B instead" in contents
     assert all("branch A done" not in c for c in contents)  # branch A is off-path
@@ -133,7 +133,7 @@ def test_slash_fork_with_a_bad_id_reports_the_error(
     install(monkeypatch, ScriptedClient([finish("c1", "done")]))
     feed_input(monkeypatch, ["the task", "/fork nope", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert "[cannot fork:" in capsys.readouterr().out
 
@@ -158,7 +158,7 @@ def test_ctrl_c_mid_run_returns_to_the_prompt(
     install(monkeypatch, InterruptedClient())
     feed_input(monkeypatch, ["the task", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     out = capsys.readouterr().out
     assert "[run interrupted]" in out
@@ -172,10 +172,10 @@ def test_resumed_session_is_reused_not_recreated(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """repl() with a loaded session appends to it from the first prompt."""
-    active_store = store.Store()
-    sess = session.Session.begin(
+    store = Store()
+    session = Session.begin(
         "sess-1",
-        active_store,
+        store,
         cast(
             Any,
             [
@@ -187,18 +187,18 @@ def test_resumed_session_is_reused_not_recreated(
     install(monkeypatch, ScriptedClient([finish("c1", "continued")]))
     feed_input(monkeypatch, ["keep going"])
 
-    repl.repl(active_store, sess)
+    repl.repl(store, session)
 
     assert "session sess-1" in capsys.readouterr().out
-    contents = [str(m.get("content", "")) for m in sess.messages()]
+    contents = [str(m.get("content", "")) for m in session.messages()]
     assert "keep going" in contents
 
 
-def seeded_tree() -> session.Session:
+def seeded_tree() -> Session:
     """A session with a task, a three-call tool stretch, and a finish."""
-    sess = session.Session.begin(
+    session = Session.begin(
         "sess-log",
-        store.Store(),
+        Store(),
         cast(
             Any,
             [
@@ -215,33 +215,33 @@ def seeded_tree() -> session.Session:
         }
         for i, name in enumerate(["read_file", "read_file", "run_shell"])
     ]
-    sess.append_message(cast(Any, {"role": "assistant", "tool_calls": calls}))
+    session.append_message(cast(Any, {"role": "assistant", "tool_calls": calls}))
     for call in calls:
         content = tools.wrap_untrusted("read_file", f"output of {call['id']}")
-        sess.append_message(
+        session.append_message(
             cast(Any, {"role": "tool", "tool_call_id": call["id"], "content": content})
         )
-    sess.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
-    return sess
+    session.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
+    return session
 
 
 def test_render_log_collapses_tool_stretches_by_default() -> None:
     """The condensed view folds a tool-use stretch into one line with its last id."""
-    sess = seeded_tree()
+    session = seeded_tree()
 
-    rendered = repl.render_log(store.Store(), sess.id)
+    rendered = repl.render_log(session)
 
     assert "· 3 tool calls (read_file x2, run_shell)" in rendered
-    assert f"..{sess.entries[-2].id}" in rendered  # the stretch keeps its last id
+    assert f"..{session.entries[-2].id}" in rendered  # the stretch keeps its last id
     assert "the task" in rendered and "all done" in rendered
     assert "assistant -> read_file" not in rendered
 
 
 def test_render_log_full_shows_every_entry() -> None:
     """/log full prints the whole stretch, one entry per line."""
-    sess = seeded_tree()
+    session = seeded_tree()
 
-    rendered = repl.render_log(store.Store(), sess.id, full=True)
+    rendered = repl.render_log(session, full=True)
 
     assert "assistant -> read_file, read_file, run_shell" in rendered
     assert "·" not in rendered  # nothing is collapsed
@@ -249,9 +249,9 @@ def test_render_log_full_shows_every_entry() -> None:
 
 def test_render_log_previews_the_payload_not_the_frame() -> None:
     """Tool result previews show the data, not the untrusted-data declaration."""
-    sess = seeded_tree()
+    session = seeded_tree()
 
-    rendered = repl.render_log(store.Store(), sess.id, full=True)
+    rendered = repl.render_log(session, full=True)
 
     assert "output of c0" in rendered
     assert "Content returned by" not in rendered
@@ -261,12 +261,12 @@ def test_render_log_previews_the_payload_not_the_frame() -> None:
 
 def test_render_log_nests_only_at_branch_points() -> None:
     """A linear session stays in one column; siblings indent under their fork."""
-    sess = seeded_tree()
-    fork_point = sess.entries[-2].id  # last tool reply of the stretch
-    sess.move_to(fork_point)
-    sess.append_message(cast(Any, {"role": "user", "content": "branch B"}))
+    session = seeded_tree()
+    fork_point = session.entries[-2].id  # last tool reply of the stretch
+    session.move_to(fork_point)
+    session.append_message(cast(Any, {"role": "user", "content": "branch B"}))
 
-    rendered = repl.render_log(store.Store(), sess.id, full=True)
+    rendered = repl.render_log(session, full=True)
     lines = rendered.splitlines()
 
     assert all(
@@ -287,13 +287,13 @@ def test_slash_tangent_answers_on_the_side(
     install(monkeypatch, client)
     feed_input(monkeypatch, ["the task", "/tangent what is X, and Y?", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     out = capsys.readouterr().out
     assert "- X: a thing" in out
     assert "context unchanged" in out
 
-    messages = only_session(store.Store()).messages()
+    messages = only_session(Store()).messages()
     assert all("what is X, and Y?" not in str(m) for m in messages)
     # the question reached the model with its spacing and commas intact
     sent = str(client.calls[-1]["messages"][-1]["content"])
@@ -307,7 +307,7 @@ def test_slash_tangent_without_a_question_prints_usage(
     install(monkeypatch, ScriptedClient([finish("c1", "done")]))
     feed_input(monkeypatch, ["the task", "/tangent", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert "[usage: /tangent QUESTION]" in capsys.readouterr().out
 
@@ -318,7 +318,7 @@ def test_slash_tangent_before_a_session_is_friendly(
     """/tangent and /tangents before any message explain themselves."""
     feed_input(monkeypatch, ["/tangent what is X?", "/tangents", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert capsys.readouterr().out.count("[no session yet") == 2
 
@@ -335,7 +335,7 @@ def test_slash_tangents_prints_the_review(
     )
     feed_input(monkeypatch, ["the task", "/tangent what is X?", "/tangents", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     out = capsys.readouterr().out
     assert "~ what is X?" in out
@@ -343,10 +343,10 @@ def test_slash_tangents_prints_the_review(
 
 def test_render_log_sets_tangents_beside_the_branch() -> None:
     """A tangent renders as an indented ~ line and marks its entry with †."""
-    sess = seeded_tree()
-    sess.append_tangent("what is X?", "- X: a thing")
+    session = seeded_tree()
+    session.append_tangent("what is X?", "- X: a thing")
 
-    rendered = repl.render_log(store.Store(), sess.id)
+    rendered = repl.render_log(session)
     lines = rendered.splitlines()
 
     (marked,) = [line for line in lines if "†" in line]
@@ -359,10 +359,10 @@ def test_render_log_sets_tangents_beside_the_branch() -> None:
 
 def test_render_log_full_shows_tangent_answers() -> None:
     """/log full adds the answer preview under each tangent line."""
-    sess = seeded_tree()
-    sess.append_tangent("what is X?", "- X: a thing")
+    session = seeded_tree()
+    session.append_tangent("what is X?", "- X: a thing")
 
-    rendered = repl.render_log(store.Store(), sess.id, full=True)
+    rendered = repl.render_log(session, full=True)
 
     assert "tangent: what is X?" in rendered
     assert "- X: a thing" in rendered
@@ -370,9 +370,9 @@ def test_render_log_full_shows_tangent_answers() -> None:
 
 def test_render_log_splits_a_stretch_at_a_tangent() -> None:
     """A tangent asked mid-stretch surfaces its entry instead of hiding it."""
-    sess = session.Session.begin(
+    session = Session.begin(
         "sess-mid",
-        store.Store(),
+        Store(),
         cast(
             Any,
             [
@@ -386,14 +386,14 @@ def test_render_log_splits_a_stretch_at_a_tangent() -> None:
         "type": "function",
         "function": {"name": "read_file", "arguments": "{}"},
     }
-    sess.append_message(cast(Any, {"role": "assistant", "tool_calls": [call]}))
-    sess.append_message(
+    session.append_message(cast(Any, {"role": "assistant", "tool_calls": [call]}))
+    session.append_message(
         cast(Any, {"role": "tool", "tool_call_id": "c0", "content": "out"})
     )
-    sess.append_tangent("what is X?", "- X: a thing")
-    sess.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
+    session.append_tangent("what is X?", "- X: a thing")
+    session.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
 
-    rendered = repl.render_log(store.Store(), sess.id)
+    rendered = repl.render_log(session)
 
     assert "· 1 tool call (read_file)" in rendered  # the head still collapses
     assert "tool: out †" in rendered  # the annotated entry surfaces
@@ -402,12 +402,12 @@ def test_render_log_splits_a_stretch_at_a_tangent() -> None:
 
 def test_render_tangents_groups_by_entry_with_full_answers() -> None:
     """/tangents lists every Q&A under the entry it annotates, answers unabridged."""
-    sess = seeded_tree()
-    parent = sess.leaf_id
-    sess.append_tangent("what is X?", "- X: a thing\n- also: more detail")
-    sess.append_tangent("and Y?", "- Y: another")
+    session = seeded_tree()
+    parent = session.leaf_id
+    session.append_tangent("what is X?", "- X: a thing\n- also: more detail")
+    session.append_tangent("and Y?", "- Y: another")
 
-    rendered = repl.render_tangents(store.Store(), sess.id)
+    rendered = repl.render_tangents(session)
 
     assert f"{parent} assistant: all done" in rendered
     assert "  ~ what is X?" in rendered
@@ -419,11 +419,9 @@ def test_render_tangents_groups_by_entry_with_full_answers() -> None:
 
 def test_render_tangents_reports_an_empty_session() -> None:
     """Without tangents, /tangents says so instead of printing blankness."""
-    sess = seeded_tree()
+    session = seeded_tree()
 
-    assert "[no tangents in this session]" in repl.render_tangents(
-        store.Store(), sess.id
-    )
+    assert "[no tangents in this session]" in repl.render_tangents(session)
 
 
 def test_display_prints_plainly_when_not_a_tty(
@@ -465,15 +463,15 @@ def test_slash_memory_needs_no_session(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """/memory is project-scoped: it works before any session exists."""
-    active_store = store.Store()
-    active_store.remember("prefers tabs")
+    store = Store()
+    store.remember("prefers tabs")
     feed_input(monkeypatch, ["/memory", "/quit"])
 
-    repl.repl(active_store, None)
+    repl.repl(store, None)
 
     out = capsys.readouterr().out
     assert "[memory file: /" in out  # an absolute path
-    assert str(active_store.memory_path()) in out
+    assert str(store.memory_path()) in out
     assert "- prefers tabs" in out
 
 
@@ -483,6 +481,6 @@ def test_slash_memory_reports_an_empty_file(
     """With nothing saved, /memory says so instead of printing blankness."""
     feed_input(monkeypatch, ["/memory", "/quit"])
 
-    repl.repl(store.Store(), None)
+    repl.repl(Store(), None)
 
     assert "[no notes saved for this project]" in capsys.readouterr().out
