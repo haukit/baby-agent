@@ -24,25 +24,30 @@ from openai.types.chat import ChatCompletionFunctionToolParam
 from baby_agent import config, tracing
 from baby_agent.errors import ToolError
 
-# Server names exclude underscores so mcp__<server>__<tool> splits unambiguously.
+# Server names exclude underscores because "__" is our namespace separator.
 _SERVER_NAME_RE = re.compile(r"^[a-zA-Z0-9-]+$")
-# The full namespaced name must fit the OpenAI function-name contract.
+# Model-facing names must satisfy OpenAI's function-name contract.
 _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 @dataclass(frozen=True)
 class ServerConfig:
-    """One stdio MCP server as declared in the config file."""
+    """Validated .mcp.json entry; config only, not a live server."""
 
+    # Local name used to namespace this server's tools.
     name: str
+
+    # Executable used to launch the server process, with args and extra env variables.
     command: str
     args: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+
+    # Whether tool calls from server need approval.
     require_approval: bool = False
 
 
 def load_server_configs(path: Path) -> list[ServerConfig]:
-    """Parse the .mcp.json server list; empty when the file is absent."""
+    """Load .mcp.json; an absent file means MCP is disabled."""
     if not path.is_file():
         return []
 
@@ -59,7 +64,7 @@ def load_server_configs(path: Path) -> list[ServerConfig]:
 
 
 def _parse_server(path: Path, name: str, spec: Any) -> ServerConfig:
-    """Validate a server entry."""
+    """Validate one config."""
     if not _SERVER_NAME_RE.match(name):
         raise ValueError(
             f"{path}: server name {name!r} must match [A-Za-z0-9-]+ "
@@ -92,53 +97,71 @@ def _parse_server(path: Path, name: str, spec: Any) -> ServerConfig:
 
 @dataclass
 class _Server:
-    """Mutable state shared between the synchronous registry and one async runner."""
+    """Baby-agent's runtime state for one MCP server."""
 
+    # Static config used to launch and identify this server.
     config: ServerConfig
+
+    # Signals the sync side when startup has succeeded/failed.
     ready: threading.Event = field(default_factory=threading.Event)
+    # Signals the server's runner task to shut down cleanly.
     stop: asyncio.Event = field(default_factory=asyncio.Event)
+
+    # Active protocol session used to list and call this server's tools.
     session: ClientSession | None = None
+    # Tools discovered from server during startup
     tools: list[Tool] = field(default_factory=list)
+    # Startup/runtime failure recorded for reporting and fallback.
     error: str | None = None
 
 
 async def _run_server(server: _Server) -> None:
-    """Own one server transport and session for their complete async lifetime."""
+    """Own one MCP subprocess + session until shutdown."""
     cfg = server.config
     try:
-        # Do not inherit the agent process environment; configured variables are
-        # the explicit opt-in path for credentials or server-specific settings.
+        # Describe the process that stdio_client() should spawn; env is specified
+        # explicitly to avoid inheriting baby-agent's full environment/credentials.
         params = StdioServerParameters(
             command=cfg.command,
             args=list(cfg.args),
             env={**get_default_environment(), **cfg.env},
         )
+        # stdio_client handles the transport: spawn the server process and
+        # expose its stdin/stdout pipes as `read`/`write` streams. Leaving this
+        # context closes the transport and reaps the subprocess.
         async with stdio_client(params) as (read, write):
+            # ClientSession is the protocol layer over the streams:
+            # Python methods -> MCP/JSON-RPC requests; replies -> Python results.
             async with ClientSession(read, write) as session:
-                await session.initialize()
-                server.tools = (await session.list_tools()).tools
+                await session.initialize()  # send required MCP handshake
+                server.tools = (await session.list_tools()).tools  # send `tools/list`
                 server.session = session
+
+                # Announce server is ready: release Registry.connect(), which is waiting synchronously.
                 server.ready.set()
-                # Keep both context managers open until shutdown so their enter
-                # and exit remain inside this same runner task.
+
+                # Keep server alive: keep both async contexts open for the server's lifetime.
+                # `await` here suspends just this task, not the whole bridge thread/event loop.
                 await server.stop.wait()
-    # Cancellation is part of runner teardown, so record all runner termination
-    # here instead of letting one server escape into shared bridge infrastructure.
+
+    # Cancellation during shutdown is also a BaseException; contain every runner
+    # failure here so one server cannot tear down the shared bridge loop.
     except BaseException as e:
         server.error = repr(e)
         server.session = None
     finally:
-        # `ready` means startup has resolved, successfully or otherwise.
+        # Signal that startup has resolved, so the sync side can resume whether the server
+        # connected successfully or failed.
         server.ready.set()
 
 
 def _estimate_tokens(params: list[ChatCompletionFunctionToolParam]) -> int:
-    """Estimate the recurring prompt cost of advertised MCP tool schemas."""
+    """Approximate recurring prompt cost of the advertised MCP schemas."""
     return len(json.dumps(params, separators=(",", ":"))) // 4
 
 
 def _result_text(result: CallToolResult) -> str:
-    """Convert MCP content blocks to the text interface expected by baby-agent."""
+    """Flatten a CallToolResult into baby-agent's tool result interface."""
     parts = [
         c.text if c.type == "text" else f"[non-text content: {c.type}]"
         for c in result.content
@@ -147,19 +170,23 @@ def _result_text(result: CallToolResult) -> str:
 
 
 class Registry:
-    """Synchronous facade over the asynchronous MCP server sessions."""
+    """Sync facade that owns the bridge thread and connected MCP server state."""
 
     def __init__(self) -> None:
-        """Initialize disconnected registry state."""
-        # Async execution domain and the thread that hosts it.
+        """Create disconnected state; connect() creates the bridge."""
+        # Event loop dedicated to all MCP async work.
         self._loop: asyncio.AbstractEventLoop | None = None
+
+        # Thread whose target is self._loop.run_forever()
         self._thread: threading.Thread | None = None
 
-        # Per-server runtime state and the cross-thread futures for runner tasks.
+        # `_Server` objects that describe each MCP server state.
         self._servers: dict[str, _Server] = {}
+
+        # Futures let sync code observe/cancel bridge-loop runner tasks.
         self._runners: dict[str, concurrent.futures.Future[None]] = {}
 
-        # Model-facing schemas and routing from namespaced name to native MCP tool.
+        # Schemas sent to the LLM and routing back to (server, native tool name).
         self._tool_params: list[ChatCompletionFunctionToolParam] = []
         self._owners: dict[str, tuple[_Server, str]] = {}
 
@@ -168,27 +195,35 @@ class Registry:
         if not configs:
             return
 
-        # All MCP async work is confined to one event loop. The daemon flag is
-        # only a final process-exit backstop; shutdown() remains the normal path.
+        # Create a persistent event loop for MCP async work.
         self._loop = asyncio.new_event_loop()
+
+        # Create a second thread so the long-lived async MCP event loop can run
+        # concurrently with baby-agent's synchronous main thread instead of blocking it.
         self._thread = threading.Thread(
-            target=self._loop.run_forever, name="mcp-bridge", daemon=True
+            target=self._loop.run_forever,
+            name="mcp-bridge",
+            daemon=True,  # prevents a stuck MCP bridge from blocking process exit
         )
         self._thread.start()
 
-        # Submit every runner before waiting so independent server startups overlap.
+        # Start every server before waiting so their independent startups overlap.
         for cfg in configs:
             server = _Server(config=cfg)
             self._servers[cfg.name] = server
+
+            # Create _run_server's coroutine then schedule its execution on the bridge loop.
+            # The returned concurrent Future is the sync-side handle to that task.
             self._runners[cfg.name] = asyncio.run_coroutine_threadsafe(
                 _run_server(server), self._loop
             )
 
         for name, server in list(self._servers.items()):
+            # Block this thread until the bridge task reports that startup has resolved.
             server.ready.wait(config.MCP_STARTUP_TIMEOUT_SECONDS)
+
             if server.session is None:
-                # Server startup failure is isolated: keep the successfully
-                # connected servers and the builtin tool set available.
+                # Isolate server startup failure.
                 reason = (
                     server.error
                     or f"not ready after {config.MCP_STARTUP_TIMEOUT_SECONDS}s"
@@ -207,16 +242,16 @@ class Registry:
                 tracing.emit("mcp_server_connected", server=name, tools=count)
 
     def _register_tools(self, server: _Server) -> list[ChatCompletionFunctionToolParam]:
-        """Translate one server's MCP tools into namespaced OpenAI tool schemas."""
+        """Convert discovered MCP Tool objects into OpenAI tool schemas."""
         registered: list[ChatCompletionFunctionToolParam] = []
         for tool in server.tools:
             name = f"mcp__{server.config.name}__{tool.name}"
             if not _TOOL_NAME_RE.match(name):
                 print(f"[mcp: skipping tool {name!r}: name too long or invalid]")
                 continue
-            if (
-                name in self._owners
-            ):  # Preserve the first successfully registered owner.
+
+            # Preserve the first successfully registered owner.
+            if name in self._owners:
                 continue
 
             self._owners[name] = (server, tool.name)
@@ -235,15 +270,15 @@ class Registry:
         return registered
 
     def tool_params(self) -> list[ChatCompletionFunctionToolParam]:
-        """Return the MCP tool schemas exposed to the model."""
+        """Return MCP schemas to append to baby-agent's builtin tools."""
         return list(self._tool_params)
 
     def server_names(self) -> list[str]:
-        """Return the successfully connected server names."""
+        """Return names of servers that survived startup."""
         return sorted(self._servers)
 
     def owns(self, name: str) -> bool:
-        """Return whether a model-facing tool name belongs to this registry."""
+        """Return whether a model-facing tool name routes to MCP."""
         return name in self._owners
 
     def requires_approval(self, name: str) -> bool:
@@ -252,19 +287,21 @@ class Registry:
         return owner is not None and owner[0].config.require_approval
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
-        """Synchronously invoke an MCP tool through the bridge loop."""
+        """Block the caller while the bridge performs one async MCP call."""
         owner = self._owners.get(name)
         if owner is None or owner[0].session is None or self._loop is None:
             raise ToolError(f"MCP tool {name!r} is not available.")
 
         server, tool_name = owner
         assert server.session is not None
-        # Tool execution may originate on arbitrary worker threads; all session
-        # access is therefore submitted onto the single loop that owns the sessions.
+
+        # Schedule the async MCP call on the bridge loop.
         future = asyncio.run_coroutine_threadsafe(
             server.session.call_tool(tool_name, arguments), self._loop
         )
+
         try:
+            # Block this (synchronous) thread until the async tool call resolves.
             result = future.result(config.MCP_TOOL_TIMEOUT_SECONDS)
         except concurrent.futures.TimeoutError:
             future.cancel()
@@ -281,58 +318,67 @@ class Registry:
         return text
 
     def _stop_server(self, server: _Server) -> None:
-        """Stop a connected runner cooperatively, or cancel an unresolved startup."""
+        """Ask one runner to exit normally, or cancel stuck startup."""
         assert self._loop is not None
         if server.session is not None:
-            # Connected runners leave through their normal context-manager cleanup.
+            # Schedule stop.set() onto its owning bridge loop; run_server wakes,
+            # then exits ClientSession and stdio_client in the correct task.
             self._loop.call_soon_threadsafe(server.stop.set)
         else:
-            # An unresolved startup has not reached the stop wait, so cancel it.
+            # Startup never reached stop.wait(), so a cooperative stop cannot wake it.
             self._runners[server.config.name].cancel()
 
     def shutdown(self) -> None:
-        """Best-effort bounded teardown of servers, runners, loop, and bridge thread."""
+        """Bounded best-effort teardown of servers and bridge resources."""
         loop = self._loop
         if loop is None:
             return
 
-        # Prefer normal runner cleanup, then cancel and stop remaining bridge work
-        # so MCP teardown cannot indefinitely delay process exit.
         try:
+            # First request normal _run_server exits, which close MCP sessions and stdio transports.
             for server in self._servers.values():
                 self._stop_server(server)
+
+            # Wait briefly for runner Futures to finish.
             concurrent.futures.wait(list(self._runners.values()), timeout=5)
+
+            # Force-cancel anything that ignored normal shutdown.
             for runner in self._runners.values():
-                runner.cancel()  # Harmless for runners that have already completed.
+                runner.cancel()  # No-op for an already-finished runner.
+
+            # Ask run_forever() on the bridge thread to return.
             loop.call_soon_threadsafe(loop.stop)
+
             if self._thread is not None:
+                # Wait briefly for the bridge thread itself to exit.
                 self._thread.join(timeout=5)
+
             loop.close()
+
         except Exception:
-            pass  # MCP cleanup failures must not replace the agent run's outcome.
+            pass  # Cleanup failure must not replace the agent run's real outcome.
 
 
-# Process-scoped binding used by stateless agent/tool call sites while MCP is active.
+# Process-global reference used while connected() owns a Registry.
 registry: Registry | None = None
 
 
 def tool_params() -> list[ChatCompletionFunctionToolParam]:
-    """Return active MCP tool schemas, or an empty list when MCP is inactive."""
+    """Return active MCP schemas, or none when no Registry is bound."""
     return registry.tool_params() if registry is not None else []
 
 
 def server_names() -> list[str]:
-    """Return active server names for run metadata."""
+    """Return active server names for tracing metadata."""
     return registry.server_names() if registry is not None else []
 
 
 @contextlib.contextmanager
 def connected() -> Iterator[None]:
-    """Bind an MCP registry for one CLI/REPL lifetime and always tear it down."""
+    """Own the Registry for one CLI/REPL lifetime."""
     global registry
 
-    # Invalid configuration is fatal because silently omitting explicitly
-    # requested servers would make the run's capabilities misleading.
+    # Bad config is fatal; a configured server that fails to launch is not.
     try:
         configs = load_server_configs(config.MCP_CONFIG_PATH)
     except ValueError as e:
@@ -344,9 +390,13 @@ def connected() -> Iterator[None]:
 
     reg = Registry()
     try:
+        # Creates bridge thread, launches servers and discovers tools.
         reg.connect(configs)
         registry = reg
+
+        # Caller (CLI/REPL) runs here while MCP connections stay alive.
         yield
     finally:
+        # Clear routing before tearing down the bridge and server processes.
         registry = None
         reg.shutdown()
