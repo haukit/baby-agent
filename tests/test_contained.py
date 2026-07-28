@@ -1,6 +1,7 @@
 """The contained shell mode."""
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -97,7 +98,7 @@ def test_the_advertised_contract_matches_the_mode(
 
     proc = subprocess.run(
         [
-            "python",
+            sys.executable,
             "-c",
             "from baby_agent import tools; print(tools._RUN_SHELL_DESCRIPTION)",
         ],
@@ -114,7 +115,9 @@ def test_an_unknown_sandbox_mode_fails_fast(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("AGENT_SANDBOX", "containd")
 
     proc = subprocess.run(
-        ["python", "-c", "import baby_agent.config"], capture_output=True, text=True
+        [sys.executable, "-c", "import baby_agent.config"],
+        capture_output=True,
+        text=True,
     )
 
     assert proc.returncode != 0
