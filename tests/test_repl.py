@@ -5,7 +5,7 @@ from typing import Any, cast
 import pytest
 from helpers import ScriptedClient, make_message, make_tool_call
 
-from baby_agent import config, llm, repl, tools
+from baby_agent import config, context, llm, repl
 from baby_agent.session import Session
 from baby_agent.store import Store
 
@@ -217,7 +217,9 @@ def seeded_tree() -> Session:
     ]
     session.append_message(cast(Any, {"role": "assistant", "tool_calls": calls}))
     for call in calls:
-        content = tools.wrap_untrusted("read_file", f"output of {call['id']}")
+        content = context.frame_untrusted_tool_output(
+            "read_file", f"output of {call['id']}"
+        )
         session.append_message(
             cast(Any, {"role": "tool", "tool_call_id": call["id"], "content": content})
         )

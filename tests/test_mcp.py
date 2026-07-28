@@ -10,7 +10,7 @@ import pytest
 from helpers import ScriptedClient, make_message, make_tool_call
 from mcp.types import Tool
 
-from baby_agent import agent, config, llm, mcp, session, store, tools
+from baby_agent import agent, config, context, llm, mcp, session, store, tools
 from baby_agent.errors import ToolError
 
 ECHO_SERVER = Path(__file__).with_name("echo_mcp_server.py")
@@ -214,7 +214,7 @@ def test_execute_tool_call_routes_namespaced_names_to_the_registry(
 
     result = execute("mcp__docs__lookup", '{"q": "fastapi"}')
 
-    assert tools.unwrap_untrusted(result) == "docs say hi"
+    assert context.unwrap_untrusted_tool_output(result) == "docs say hi"
     assert stub.calls == [("mcp__docs__lookup", {"q": "fastapi"})]
 
 
@@ -258,7 +258,7 @@ def test_mcp_results_are_wrapped_as_untrusted_data(
         call, tools.tool_functions_by_name(store.Store())
     )
     assert "<<<UNTRUSTED_DATA>>>" in framed
-    assert tools.unwrap_untrusted(framed) == "docs say hi"
+    assert context.unwrap_untrusted_tool_output(framed) == "docs say hi"
 
 
 def test_error_prefixed_mcp_content_is_still_untrusted(
@@ -269,8 +269,11 @@ def test_error_prefixed_mcp_content_is_still_untrusted(
 
     result = execute("mcp__docs__lookup", "{}")
 
-    assert tools._UNTRUSTED_OPEN in result
-    assert tools.unwrap_untrusted(result) == "Error: successful server content"
+    assert context._UNTRUSTED_OPEN in result
+    assert (
+        context.unwrap_untrusted_tool_output(result)
+        == "Error: successful server content"
+    )
 
 
 def test_a_gated_server_call_is_declined_without_approval(
@@ -294,7 +297,7 @@ def test_auto_approve_lets_gated_calls_through(
 
     result = execute("mcp__docs__lookup", "{}")
 
-    assert tools.unwrap_untrusted(result) == "docs say hi"
+    assert context.unwrap_untrusted_tool_output(result) == "docs say hi"
 
 
 # --- The per-run tool list ---

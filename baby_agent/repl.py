@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 
-from baby_agent import agent, config, context, mcp, tools, tracing
+from baby_agent import agent, config, context, mcp, tracing
 from baby_agent.session import COMPACTION, LEAF, MESSAGE, TANGENT, Entry, Session
 from baby_agent.store import Store
 
@@ -49,7 +49,9 @@ def _preview(entry: Entry) -> str:
         names = ", ".join(tc["function"]["name"] for tc in calls)
         return f"assistant -> {names}"
 
-    content = _oneline(tools.unwrap_untrusted(str(message.get("content", ""))))
+    content = _oneline(
+        context.unwrap_untrusted_tool_output(str(message.get("content", "")))
+    )
     return f"{role}: {content[:60]}"
 
 

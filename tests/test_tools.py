@@ -7,7 +7,7 @@ from typing import Any, cast
 import pytest
 from helpers import make_tool_call
 
-from baby_agent import config, tools
+from baby_agent import config, context, tools
 from baby_agent.store import Store
 
 
@@ -131,8 +131,11 @@ def test_successful_error_prefixed_file_content_is_still_untrusted() -> None:
     call = make_tool_call("c1", "read_file", '{"path": "message.txt"}')
     _, result = tools.execute_tool_call(call, functions_by_name)
 
-    assert tools._UNTRUSTED_OPEN in result
-    assert tools.unwrap_untrusted(result) == "Error: this is successful file content"
+    assert context._UNTRUSTED_OPEN in result
+    assert (
+        context.unwrap_untrusted_tool_output(result)
+        == "Error: this is successful file content"
+    )
 
 
 def test_internal_type_errors_are_not_reported_as_bad_model_arguments() -> None:

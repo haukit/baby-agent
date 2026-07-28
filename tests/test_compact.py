@@ -1,11 +1,11 @@
-"""Compaction: context shape, the tool-call protocol invariant, truncation."""
+"""Compaction: context shape and the tool-call protocol invariant."""
 
 from typing import Any, cast
 
 import pytest
 from helpers import ScriptedClient, assert_protocol_valid, make_message, make_usage
 
-from baby_agent import config, context, llm, store, tools
+from baby_agent import config, context, llm, store
 from baby_agent.session import Session
 
 
@@ -155,17 +155,3 @@ def test_compaction_usage_is_priced_with_the_summary_model(
     assert compaction.usage is not None
     # gpt-5-nano input rate: 0.05 USD / 1M tokens
     assert compaction.usage["cost_usd"] == pytest.approx(0.05)
-
-
-def test_truncate_keeps_head_and_tail_and_reports_the_gap() -> None:
-    """Long text is capped around a marker naming the dropped character count."""
-    result = tools.truncate("a" * 100, 10)
-
-    assert result.startswith("aaaaa")
-    assert result.endswith("aaaaa")
-    assert "truncated 90" in result
-
-
-def test_truncate_passes_short_text_through() -> None:
-    """Text within the limit is returned identically."""
-    assert tools.truncate("short", 10) == "short"
