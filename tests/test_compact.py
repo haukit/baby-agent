@@ -5,7 +5,7 @@ from typing import Any, cast
 import pytest
 from helpers import ScriptedClient, assert_protocol_valid, make_message, make_usage
 
-from baby_agent import config, context, store, tools
+from baby_agent import config, context, llm, store, tools
 from baby_agent.session import Session
 
 
@@ -43,21 +43,30 @@ def summariser() -> ScriptedClient:
     return ScriptedClient([make_message(content="SUMMARY-TEXT")])
 
 
-def test_compact_never_orphans_a_tool_message() -> None:
+def install(monkeypatch: pytest.MonkeyPatch, client: ScriptedClient) -> None:
+    """Serve the given scripted client to every model-calling code path."""
+    monkeypatch.setattr(llm, "make_client", lambda: client)
+
+
+def test_compact_never_orphans_a_tool_message(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tail must not start mid-group, across many session shapes."""
+    monkeypatch.setattr(llm, "make_client", summariser)
     for rounds in range(1, 12):
         for per_round in (1, 2, 3):
             session = build_session(f"run-{rounds}-{per_round}", rounds, per_round)
-            context.compact(summariser(), session)  # type: ignore[arg-type]
+            context.compact(session)
             assert_protocol_valid(session.messages())
 
 
-def test_compact_keeps_system_and_task_verbatim() -> None:
+def test_compact_keeps_system_and_task_verbatim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The first two messages survive compaction."""
+    install(monkeypatch, summariser())
     session = build_session("run-verbatim", rounds=11)
     before = list(session.messages())
 
-    context.compact(summariser(), session)  # type: ignore[arg-type]
+    context.compact(session)
 
     result = session.messages()
     assert result[0] == before[0]
@@ -67,22 +76,28 @@ def test_compact_keeps_system_and_task_verbatim() -> None:
     assert "SUMMARY-TEXT" in str(result[2]["content"])
 
 
-def test_compact_is_a_noop_when_there_is_nothing_to_drop() -> None:
+def test_compact_is_a_noop_when_there_is_nothing_to_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A short session is left unchanged, without calling the summariser."""
     client = summariser()
+    install(monkeypatch, client)
     session = build_session("run-short", rounds=1)
     before = list(session.messages())
 
-    context.compact(client, session)  # type: ignore[arg-type]
+    context.compact(session)
 
     assert session.messages() == before
     assert client.calls == []
 
 
-def test_a_second_compaction_folds_in_the_first_summary() -> None:
+def test_a_second_compaction_folds_in_the_first_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Compacting again summarizes over the earlier summary, leaving one of them."""
+    install(monkeypatch, summariser())
     session = build_session("run-twice", rounds=11)
-    context.compact(summariser(), session)  # type: ignore[arg-type]
+    context.compact(session)
 
     for r in range(20, 31):  # grow a new long tail past the first compaction
         session.append_message(
@@ -105,7 +120,8 @@ def test_a_second_compaction_folds_in_the_first_summary() -> None:
         )
 
     second = ScriptedClient([make_message(content="SECOND-SUMMARY")])
-    context.compact(second, session)  # type: ignore[arg-type]
+    install(monkeypatch, second)
+    context.compact(session)
 
     result = session.messages()
 
@@ -124,13 +140,16 @@ def test_compaction_usage_is_priced_with_the_summary_model(
 ) -> None:
     """The compaction entry's cost uses the summary model's pricing."""
     monkeypatch.setattr(config, "SUMMARY_MODEL", "gpt-5-nano")
-    client = ScriptedClient(
-        [make_message(content="SUMMARY-TEXT")],
-        usage=make_usage(prompt=1000000, completion=0, total=1000000),
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [make_message(content="SUMMARY-TEXT")],
+            usage=make_usage(prompt=1000000, completion=0, total=1000000),
+        ),
     )
     session = build_session("run-cost", rounds=11)
 
-    context.compact(client, session)  # type: ignore[arg-type]
+    context.compact(session)
 
     compaction = session.entries[-1]
     assert compaction.usage is not None

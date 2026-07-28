@@ -23,8 +23,8 @@ TANGENT = "tangent"
 class Entry:
     """One node of a session tree.
 
-    `data` maintains the API message byte-exactly. ` usage` carries a
-     model reply's token and cost accounting."""
+    `data` maintains the API message byte-exactly. `usage` carries a
+    model reply's token and cost accounting."""
 
     id: str
     parent_id: str | None
@@ -220,7 +220,7 @@ class Session:
 
     @property
     def leaf_id(self) -> str | None:
-        """The id of the entry the next append with attach to."""
+        """The id of the entry the next append will attach to."""
         return self._leaf_id
 
     def context(self) -> list[tuple[Entry, ChatCompletionMessageParam]]:
@@ -304,7 +304,7 @@ class Session:
 
         Forking to a user instruction lands on its parent, so the next message
         replaces the instruction instead of stacking under it. The move is
-        itself persisted as a leaf entry, so replaying the log with recover the
+        itself persisted as a leaf entry, so replaying the log will recover the
         same position. Returns the id where the leaf landed, which may differ
         from target_id when it was a user instruction or inside a tool call unit."""
         if target_id not in self._by_id:

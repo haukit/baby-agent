@@ -3,7 +3,7 @@ import os
 import sys
 from dataclasses import dataclass
 
-from baby_agent import agent, config, context, llm, mcp, repl, tracing
+from baby_agent import agent, config, context, mcp, repl, tracing
 from baby_agent.session import Session
 from baby_agent.store import Store
 
@@ -130,7 +130,7 @@ def main() -> None:
 
         if args.tangent is not None:
             tracing.record_to(session.store.trace_path(session.id))
-            answer = context.tangent(llm.make_client(), session, args.tangent.strip())
+            answer = context.tangent(session, args.tangent.strip())
             print(f"\n{answer}")
             print(f"[session cost: ${session.stats().cost_usd:.4f}]")
             return

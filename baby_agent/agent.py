@@ -115,7 +115,7 @@ class Run:
         if usage and usage.prompt_tokens > config.COMPACT_AT_PROMPT_TOKENS:
             print(f"[compacting: context hit {usage.prompt_tokens} prompt tokens]")
 
-            context.compact(self.client, self.session)
+            context.compact(self.session)
 
     def wrap_up(self, reason: str) -> str:
         """Force a tools-disabled final answer after hitting a run limit."""

@@ -85,7 +85,9 @@ class Store:
             f.write(json.dumps(entry) + "\n")
 
     def load_entries(self, session_id: str) -> list[dict[str, Any]]:
-        """Replay a session's entry log, raising LookupError if there is none."""
+        """Load a session's raw entry records, raising LookupError if there is none.
+
+        Replaying them into a live session tree is Session.load's job."""
         path = self._sessions_dir() / f"{session_id}.entries.jsonl"
         if not path.is_file():
             raise LookupError(session_id)

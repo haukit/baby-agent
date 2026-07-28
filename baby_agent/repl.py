@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 
-from baby_agent import agent, config, context, llm, mcp, tools, tracing
+from baby_agent import agent, config, context, mcp, tools, tracing
 from baby_agent.session import COMPACTION, LEAF, MESSAGE, TANGENT, Entry, Session
 from baby_agent.store import Store
 
@@ -294,7 +294,7 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
             print("[usage: /tangent QUESTION]")
         else:
             try:
-                answer = context.tangent(llm.make_client(), session, question)
+                answer = context.tangent(session, question)
                 print(f"\n{answer}")
                 print("[saved beside the branch; context unchanged; see /tangents]")
             except KeyboardInterrupt:
@@ -304,8 +304,8 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
         show_tangents(session)
     elif command == "/compact":
         assert session is not None
-        context.compact(llm.make_client(), session)
-        print(f"[context is now {len(session.messages())} messages")
+        context.compact(session)
+        print(f"[context is now {len(session.messages())} messages]")
     else:
         print(f"[unknown command {command}; /help lists commands]")
 
