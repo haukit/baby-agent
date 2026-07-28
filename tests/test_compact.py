@@ -152,6 +152,6 @@ def test_compaction_usage_is_priced_with_the_summary_model(
     context.compact(session)
 
     compaction = session.entries[-1]
-    assert compaction.usage is not None
+    assert compaction.model_usage is not None
     # gpt-5-nano input rate: 0.05 USD / 1M tokens
-    assert compaction.usage["cost_usd"] == pytest.approx(0.05)
+    assert compaction.model_usage["cost_usd"] == pytest.approx(0.05)

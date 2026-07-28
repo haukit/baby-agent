@@ -3,7 +3,15 @@ from typing import Any, cast
 import pytest
 
 from baby_agent import store
-from baby_agent.session import Session, branch_of, build_context, leaf_of, snap
+from baby_agent.session import (
+    Entry,
+    EntryKind,
+    Session,
+    branch_of,
+    build_context,
+    leaf_of,
+    snap,
+)
 from tests.helpers import assert_protocol_valid
 
 SEEDS: list[Any] = [
@@ -37,6 +45,41 @@ def append_tool_round(session: Session, call_id: str, result: str = "out") -> No
     session.append_message(
         cast(Any, {"role": "tool", "tool_call_id": call_id, "content": result})
     )
+
+
+def test_entry_records_use_self_describing_fields() -> None:
+    """Entry serialization names identifiers, payload, kind, and model usage."""
+    entry = Entry(
+        entry_id="e1",
+        parent_entry_id=None,
+        kind=EntryKind.MESSAGE,
+        payload={"role": "assistant", "content": "done"},
+        model_usage={"total_tokens": 10},
+    )
+
+    record = entry.to_record()
+
+    assert record == {
+        "entry_id": "e1",
+        "parent_entry_id": None,
+        "kind": "message",
+        "payload": {"role": "assistant", "content": "done"},
+        "model_usage": {"total_tokens": 10},
+    }
+    assert Entry.from_record(record) == entry
+
+
+def test_entry_records_reject_unknown_kinds() -> None:
+    """Deserialization validates the persisted kind against EntryKind."""
+    record = {
+        "entry_id": "e1",
+        "parent_entry_id": None,
+        "kind": "unknown",
+        "payload": {},
+    }
+
+    with pytest.raises(ValueError, match="unknown"):
+        Entry.from_record(record)
 
 
 def test_begin_seeds_system_and_task() -> None:
@@ -142,10 +185,10 @@ def test_move_to_snaps_out_of_a_tool_call_unit() -> None:
         cast(Any, {"role": "tool", "tool_call_id": "c2", "content": "out"})
     )
 
-    landed = session.move_to(first_reply.id)
+    landed = session.move_to(first_reply.entry_id)
 
     # The branch to tool(c1) would leave c2 unanswered, so the whole unit is trimmed.
-    assert landed == session.entries[1].id  # back at the task
+    assert landed == session.entries[1].entry_id  # back at the task
     assert_protocol_valid(session.messages())
 
 
@@ -155,7 +198,7 @@ def test_move_to_refuses_the_system_entry_and_unknown_ids() -> None:
     append_tool_round(session, "c1")
 
     with pytest.raises(ValueError):
-        session.move_to(session.entries[0].id)  # the system prompt
+        session.move_to(session.entries[0].entry_id)  # the system prompt
 
     with pytest.raises(LookupError):
         session.move_to("no-such-entry")
@@ -198,12 +241,12 @@ def test_compaction_collapses_the_middle_and_keeps_the_tail() -> None:
 
     kept = session.entries[-2]  # the last round's assistant message
 
-    session.append_compaction("SUMMARY", first_kept_id=kept.id)
+    session.append_compaction("SUMMARY", first_retained_entry_id=kept.entry_id)
 
     assert session.messages()[0] == SEEDS[0]
     assert session.messages()[1] == SEEDS[1]
     assert "SUMMARY" in str(session.messages()[2].get("content"))
-    assert session.messages()[3:] == [e.data for e in (kept, session.entries[-2])]
+    assert session.messages()[3:] == [e.payload for e in (kept, session.entries[-2])]
     assert_protocol_valid(session.messages())
 
 
@@ -216,7 +259,9 @@ def test_the_leaf_can_move_back_past_a_compaction() -> None:
     before_compaction = session.leaf_id
     assert before_compaction is not None
 
-    session.append_compaction("SUMMARY", first_kept_id=session.entries[2].id)
+    session.append_compaction(
+        "SUMMARY", first_retained_entry_id=session.entries[2].entry_id
+    )
     assert any("SUMMARY" in str(m.get("content", "")) for m in session.messages())
 
     session.move_to(before_compaction)
@@ -241,9 +286,9 @@ def test_helpers_recover_leaf_and_branch_from_a_raw_log() -> None:
 
     branch = snap(branch_of(entries, leaf_of(entries)))
     assert (
-        [e.id for e in branch]
-        == [e.id for e, _ in build_context(branch)]
-        == [e.id for e, _ in session.context()]
+        [e.entry_id for e in branch]
+        == [e.entry_id for e, _ in build_context(branch)]
+        == [e.entry_id for e, _ in session.context()]
     )
 
 
@@ -261,26 +306,32 @@ def test_usage_rides_the_entry_and_stays_out_of_the_context() -> None:
     """Usage round-trips through the store without touching the message data."""
     session = fresh_session()
     session.append_message(
-        cast(Any, {"role": "assistant", "content": "hi"}), usage=_usage()
+        cast(Any, {"role": "assistant", "content": "hi"}), model_usage=_usage()
     )
 
     reloaded = Session.load("run-h", store.Store())
 
-    assert reloaded.entries[-1].usage == _usage()
-    assert all("usage" not in m for m in reloaded.messages())
+    assert reloaded.entries[-1].model_usage == _usage()
+    assert all("model_usage" not in m for m in reloaded.messages())
 
 
 def test_stats_fold_every_branch_and_compaction() -> None:
     """Lifetime totals include abandoned branches and compaction summaries."""
     session = fresh_session()
     session.append_message(
-        cast(Any, {"role": "assistant", "content": "branch A"}), usage=_usage(total=10)
+        cast(Any, {"role": "assistant", "content": "branch A"}),
+        model_usage=_usage(total=10),
     )
-    session.move_to(session.entries[-1].id)  # abandon branch A at the task
+    session.move_to(session.entries[-1].entry_id)  # abandon branch A at the task
     session.append_message(
-        cast(Any, {"role": "assistant", "content": "branch B"}), usage=_usage(total=20)
+        cast(Any, {"role": "assistant", "content": "branch B"}),
+        model_usage=_usage(total=20),
     )
-    session.append_compaction("SUMMARY", first_kept_id=None, usage=_usage(total=30))
+    session.append_compaction(
+        "SUMMARY",
+        first_retained_entry_id=None,
+        model_usage=_usage(total=30),
+    )
 
     stats = session.stats()
 
@@ -296,16 +347,16 @@ def test_append_tangent_leaves_the_leaf_and_context_untouched() -> None:
     leaf_before = session.leaf_id
     messages_before = session.messages()
 
-    entry = session.append_tangent("what is X?", "- X: a thing", usage=_usage())
+    entry = session.append_tangent("what is X?", "- X: a thing", model_usage=_usage())
 
-    assert entry.parent_id == leaf_before
+    assert entry.parent_entry_id == leaf_before
     assert session.leaf_id == leaf_before
     assert session.messages() == messages_before
 
     reloaded = Session.load("run-h", store.Store())
     assert reloaded.leaf_id == leaf_before
     assert reloaded.messages() == messages_before
-    assert reloaded.entries[-1].data == {
+    assert reloaded.entries[-1].payload == {
         "question": "what is X?",
         "answer": "- X: a thing",
     }
@@ -334,16 +385,17 @@ def test_move_to_refuses_a_tangent_entry() -> None:
     entry = session.append_tangent("what is X?", "- X: a thing")
 
     with pytest.raises(ValueError, match="tangent"):
-        session.move_to(entry.id)
+        session.move_to(entry.entry_id)
 
 
 def test_stats_count_tangent_cost_but_not_iterations() -> None:
     """Tangent usage adds tokens and cost, like a compaction, not an iteration."""
     session = fresh_session()
     session.append_message(
-        cast(Any, {"role": "assistant", "content": "done"}), usage=_usage(total=10)
+        cast(Any, {"role": "assistant", "content": "done"}),
+        model_usage=_usage(total=10),
     )
-    session.append_tangent("what is X?", "- X: a thing", usage=_usage(total=20))
+    session.append_tangent("what is X?", "- X: a thing", model_usage=_usage(total=20))
 
     stats = session.stats()
 
@@ -360,9 +412,9 @@ def test_forking_to_an_instruction_replaces_it() -> None:
     )
     append_tool_round(session, "c2")
 
-    landed = session.move_to(follow_up.id)
+    landed = session.move_to(follow_up.entry_id)
 
-    assert landed == follow_up.parent_id  # just before the instruction
+    assert landed == follow_up.parent_entry_id  # just before the instruction
     session.append_message(cast(Any, {"role": "user", "content": "follow_up B"}))
     contents = [str(m.get("content", "")) for m in session.messages()]
     assert "follow_up B" in contents
@@ -375,4 +427,4 @@ def test_forking_at_the_task_is_refused() -> None:
     append_tool_round(session, "c1")
 
     with pytest.raises(ValueError, match="above the task"):
-        session.move_to(session.entries[1].id)
+        session.move_to(session.entries[1].entry_id)

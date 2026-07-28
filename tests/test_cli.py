@@ -335,7 +335,7 @@ def test_main_tangent_answers_and_exits_without_running_the_agent(
 
     reloaded = session.Session.load("run-x", store.Store())
     assert reloaded.leaf_id == leaf_before
-    assert reloaded.entries[-1].data["question"] == "what is X?"
+    assert reloaded.entries[-1].payload["question"] == "what is X?"
     assert any(e["event"] == "tangent" for e in trace_events())
     # the event lands in the session's own trace file, not one named otherwise
     assert store.Store().trace_path("run-x").is_file()
@@ -355,7 +355,7 @@ def test_main_tangent_composes_with_a_fork_point(
 
     assert ran == []
     reloaded = session.Session.load("run-x", store.Store())
-    assert reloaded.entries[-1].parent_id == mid_point
+    assert reloaded.entries[-1].parent_entry_id == mid_point
     assert reloaded.leaf_id == mid_point
 
 

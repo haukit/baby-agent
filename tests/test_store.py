@@ -10,16 +10,16 @@ from baby_agent import config, store
 
 ENTRIES: list[dict[str, Any]] = [
     {
-        "id": "e1",
-        "parent_id": None,
-        "type": "message",
-        "data": {"role": "system", "content": "sys"},
+        "entry_id": "e1",
+        "parent_entry_id": None,
+        "kind": "message",
+        "payload": {"role": "system", "content": "sys"},
     },
     {
-        "id": "e2",
-        "parent_id": "e1",
-        "type": "message",
-        "data": {"role": "user", "content": "the task"},
+        "entry_id": "e2",
+        "parent_entry_id": "e1",
+        "kind": "message",
+        "payload": {"role": "user", "content": "the task"},
     },
 ]
 
@@ -130,11 +130,11 @@ def test_list_sessions_folds_task_meta_and_outcome() -> None:
     s.append_entry(
         "20260101-000001",
         {
-            "id": "e3",
-            "parent_id": "e2",
-            "type": "message",
-            "data": {"role": "assistant", "content": "hi"},
-            "usage": {"total_tokens": 100, "cost_usd": 0.02},
+            "entry_id": "e3",
+            "parent_entry_id": "e2",
+            "kind": "message",
+            "payload": {"role": "assistant", "content": "hi"},
+            "model_usage": {"total_tokens": 100, "cost_usd": 0.02},
         },
     )
     write_trace(

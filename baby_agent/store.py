@@ -167,9 +167,9 @@ class Store:
                 entries = [json.loads(line) for line in path.read_text().splitlines()]
                 task = next(
                     (
-                        str(e["data"].get("content", ""))[:500]
+                        str(e["payload"].get("content", ""))[:500]
                         for e in entries
-                        if e["type"] == "message" and e["data"].get("role") == "user"
+                        if e["kind"] == "message" and e["payload"].get("role") == "user"
                     ),
                     "",
                 )
@@ -178,7 +178,7 @@ class Store:
                     for e in self.session_events(slug, session_id)
                     if e["event"] == "run_end"
                 ]
-                usages = [e.get("usage") or {} for e in entries]
+                usages = [e.get("model_usage") or {} for e in entries]
 
                 sessions.append(
                     {
@@ -193,7 +193,7 @@ class Store:
                         "iterations": sum(
                             1
                             for e in entries
-                            if e["type"] == "message" and e.get("usage")
+                            if e["kind"] == "message" and e.get("model_usage")
                         ),
                         "outcome": ends[-1]["data"].get("outcome") if ends else None,
                     }

@@ -6,7 +6,7 @@ import pytest
 from helpers import ScriptedClient, make_message, make_usage
 
 from baby_agent import context, llm, store
-from baby_agent.session import TANGENT, Session
+from baby_agent.session import EntryKind, Session
 
 
 def build_session(session_id: str = "run-t") -> Session:
@@ -55,10 +55,11 @@ def test_tangent_answers_without_entering_the_context(
     assert session.messages() == messages_before
 
     entry = session.entries[-1]
-    assert entry.type == TANGENT
-    assert entry.parent_id == leaf_before
-    assert entry.data == {"question": "what is X?", "answer": "- X: a thing"}
-    assert entry.usage is not None and entry.usage["total_tokens"] == 15
+    assert entry.kind == EntryKind.TANGENT
+    assert entry.parent_entry_id == leaf_before
+    assert entry.payload == {"question": "what is X?", "answer": "- X: a thing"}
+    assert entry.model_usage is not None
+    assert entry.model_usage["total_tokens"] == 15
 
 
 def test_tangent_survives_a_reload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,7 +72,7 @@ def test_tangent_survives_a_reload(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert reloaded.leaf_id == session.leaf_id
     assert reloaded.messages() == session.messages()
-    assert reloaded.entries[-1].data["question"] == "what is X?"
+    assert reloaded.entries[-1].payload["question"] == "what is X?"
 
 
 def test_tangent_extends_the_branch_prefix_without_tools(
@@ -132,8 +133,8 @@ def test_repeated_tangents_hang_off_the_same_entry(
     install(monkeypatch, explainer("- Y: another"))
     context.tangent(session, "and Y?")
 
-    tangents = [e for e in session.entries if e.type == TANGENT]
-    assert [t.parent_id for t in tangents] == [parent, parent]
+    tangents = [e for e in session.entries if e.kind == EntryKind.TANGENT]
+    assert [t.parent_entry_id for t in tangents] == [parent, parent]
 
 
 def test_a_tangent_leaves_the_next_turn_on_the_main_line(
@@ -149,5 +150,5 @@ def test_a_tangent_leaves_the_next_turn_on_the_main_line(
         cast(Any, {"role": "user", "content": "carry on"})
     )
 
-    assert follow_up.parent_id == leaf_before
+    assert follow_up.parent_entry_id == leaf_before
     assert "what is X?" not in str(session.messages())

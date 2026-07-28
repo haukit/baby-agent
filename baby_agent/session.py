@@ -2,53 +2,57 @@
 
 import secrets
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, cast
 
 from openai.types.chat import ChatCompletionMessageParam
 
 from baby_agent.store import Store
 
-# Entry types:
-# - "message" is one context message
-# - "compaction" is a summary replacing the context's middle
-# - "leaf" records a leaf move e.g., switching branches
-# - "tangent" is a side Q&A attached to a position
-MESSAGE = "message"
-COMPACTION = "compaction"
-LEAF = "leaf"
-TANGENT = "tangent"
+
+class EntryKind(StrEnum):
+    """The closed set of records stored in a session entry log."""
+
+    MESSAGE = "message"
+    COMPACTION = "compaction"
+    LEAF_MOVE = "leaf_move"
+    TANGENT = "tangent"
 
 
 @dataclass
 class Entry:
     """One node of a session tree.
 
-    `data` maintains the API message byte-exactly. `usage` carries a
-    model reply's token and cost accounting."""
+    For message entries, `payload` preserves the API message byte-exactly.
+    `model_usage` carries a model reply's token and cost accounting."""
 
-    id: str
-    parent_id: str | None
-    type: str
-    data: dict[str, Any]
-    usage: dict[str, Any] | None = None
+    entry_id: str
+    parent_entry_id: str | None
+    kind: EntryKind
+    payload: dict[str, Any]
+    model_usage: dict[str, Any] | None = None
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_record(self) -> dict[str, Any]:
         """Serialize for the store's entry log."""
-        serialized = {
-            "id": self.id,
-            "parent_id": self.parent_id,
-            "type": self.type,
-            "data": self.data,
+        record: dict[str, Any] = {
+            "entry_id": self.entry_id,
+            "parent_entry_id": self.parent_entry_id,
+            "kind": self.kind.value,
+            "payload": self.payload,
         }
-        if self.usage is not None:
-            serialized["usage"] = self.usage
-        return serialized
+        if self.model_usage is not None:
+            record["model_usage"] = self.model_usage
+        return record
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "Entry":
+    def from_record(cls, record: dict[str, Any]) -> "Entry":
         """Rebuild an entry from its stored form."""
         return cls(
-            raw["id"], raw["parent_id"], raw["type"], raw["data"], raw.get("usage")
+            entry_id=record["entry_id"],
+            parent_entry_id=record["parent_entry_id"],
+            kind=EntryKind(record["kind"]),
+            payload=record["payload"],
+            model_usage=record.get("model_usage"),
         )
 
 
@@ -72,9 +76,13 @@ def new_id(taken: set[str] | dict[str, Any]) -> str:
 def leaf_of(entries: list[Entry]) -> str | None:
     """Recover the leaf from a replayed log (the last non-tangent entry)."""
     for entry in reversed(entries):
-        if entry.type == TANGENT:
+        if entry.kind == EntryKind.TANGENT:
             continue
-        return entry.data["target_id"] if entry.type == LEAF else entry.id
+        return (
+            entry.payload["target_entry_id"]
+            if entry.kind == EntryKind.LEAF_MOVE
+            else entry.entry_id
+        )
 
     return None
 
@@ -84,7 +92,7 @@ def branch_of(entries: list[Entry], leaf_id: str | None) -> list[Entry]:
     if leaf_id is None:
         return []
 
-    by_id = {e.id: e for e in entries}
+    by_id = {e.entry_id: e for e in entries}
     if leaf_id not in by_id:
         raise LookupError(leaf_id)
 
@@ -92,13 +100,13 @@ def branch_of(entries: list[Entry], leaf_id: str | None) -> list[Entry]:
     current: Entry | None = by_id[leaf_id]
     while current is not None:
         branch.append(current)
-        if current.parent_id is None:
+        if current.parent_entry_id is None:
             break
 
-        parent = by_id.get(current.parent_id)
+        parent = by_id.get(current.parent_entry_id)
         if parent is None:
             raise ValueError(
-                f"entry {current.id} has unknown parent {current.parent_id}"
+                f"entry {current.entry_id} has unknown parent {current.parent_entry_id}"
             )
 
         current = parent
@@ -121,10 +129,10 @@ def snap(branch: list[Entry]) -> list[Entry]:
 
         while (
             index >= 0
-            and branch[index].type == MESSAGE
-            and branch[index].data.get("role") == "tool"
+            and branch[index].kind == EntryKind.MESSAGE
+            and branch[index].payload.get("role") == "tool"
         ):
-            answered.add(str(branch[index].data.get("tool_call_id")))
+            answered.add(str(branch[index].payload.get("tool_call_id")))
             index -= 1
 
         if index < 0:
@@ -133,8 +141,8 @@ def snap(branch: list[Entry]) -> list[Entry]:
         last = branch[index]
 
         calls: set[str] = set()
-        if last.type == MESSAGE and last.data.get("role") == "assistant":
-            calls = {tc["id"] for tc in last.data.get("tool_calls") or []}
+        if last.kind == EntryKind.MESSAGE and last.payload.get("role") == "assistant":
+            calls = {tc["id"] for tc in last.payload.get("tool_calls") or []}
 
         if calls == answered:
             return branch
@@ -148,7 +156,7 @@ def _summary_message(entry: Entry) -> ChatCompletionMessageParam:
     """Render a compaction entry as the user message the model sees."""
     return {
         "role": "user",
-        "content": f"[Earlier steps were compacted. Summary:]\n{entry.data['summary']}",
+        "content": f"[Earlier steps were compacted. Summary:]\n{entry.payload['summary']}",
     }
 
 
@@ -158,32 +166,32 @@ def build_context(
     """Render a branch into (entry, message) pairs, applying its latest compaction."""
     compaction = None
     for entry in branch:
-        if entry.type == COMPACTION:
+        if entry.kind == EntryKind.COMPACTION:
             compaction = entry
 
     if compaction is None:
         return [
-            (e, cast(ChatCompletionMessageParam, e.data))
+            (e, cast(ChatCompletionMessageParam, e.payload))
             for e in branch
-            if e.type == MESSAGE
+            if e.kind == EntryKind.MESSAGE
         ]
 
     context: list[tuple[Entry, ChatCompletionMessageParam]] = [
-        (branch[0], cast(ChatCompletionMessageParam, branch[0].data)),
-        (branch[1], cast(ChatCompletionMessageParam, branch[1].data)),
+        (branch[0], cast(ChatCompletionMessageParam, branch[0].payload)),
+        (branch[1], cast(ChatCompletionMessageParam, branch[1].payload)),
         (compaction, _summary_message(compaction)),
     ]
 
     keep = False
     for entry in branch[2:]:
-        if entry.id == compaction.data.get("first_kept_id"):
+        if entry.entry_id == compaction.payload.get("first_retained_entry_id"):
             keep = True
         if entry is compaction:
             keep = True  # everything appended after the compaction survives
             continue
-        if keep and entry.type == MESSAGE:
-            context.append((entry, cast(ChatCompletionMessageParam, entry.data)))
-        elif keep and entry.type == COMPACTION:
+        if keep and entry.kind == EntryKind.MESSAGE:
+            context.append((entry, cast(ChatCompletionMessageParam, entry.payload)))
+        elif keep and entry.kind == EntryKind.COMPACTION:
             context.append((entry, _summary_message(entry)))
 
     return context
@@ -196,10 +204,10 @@ class Session:
         self.id = session_id
         self.store = store
         self.entries = entries
-        self._by_id = {e.id: e for e in entries}
+        self._by_id = {e.entry_id: e for e in entries}
 
         branch = snap(branch_of(entries, leaf_of(entries)))
-        self._leaf_id = branch[-1].id if branch else None
+        self._leaf_id = branch[-1].entry_id if branch else None
 
     @classmethod
     def begin(
@@ -215,7 +223,7 @@ class Session:
     @classmethod
     def load(cls, session_id: str, store: Store) -> "Session":
         """Replay a saved session's entry log; raises LookupError if there is none."""
-        entries = [Entry.from_dict(raw) for raw in store.load_entries(session_id)]
+        entries = [Entry.from_record(raw) for raw in store.load_entries(session_id)]
         return cls(session_id, store, entries)
 
     @property
@@ -233,52 +241,61 @@ class Session:
 
     def _persist(self, entry: Entry) -> None:
         """Write one entry through the store and index it in memory."""
-        self.store.append_entry(self.id, entry.to_dict())
+        self.store.append_entry(self.id, entry.to_record())
         self.entries.append(entry)
-        self._by_id[entry.id] = entry
+        self._by_id[entry.entry_id] = entry
 
     def append_message(
         self,
         message: ChatCompletionMessageParam,
-        usage: dict[str, Any] | None = None,
+        model_usage: dict[str, Any] | None = None,
     ) -> Entry:
         """Append one context message at the leaf."""
-        entry = Entry(new_id(self._by_id), self._leaf_id, MESSAGE, dict(message), usage)
+        entry = Entry(
+            entry_id=new_id(self._by_id),
+            parent_entry_id=self._leaf_id,
+            kind=EntryKind.MESSAGE,
+            payload=dict(message),
+            model_usage=model_usage,
+        )
         self._persist(entry)
-        self._leaf_id = entry.id
+        self._leaf_id = entry.entry_id
         return entry
 
     def append_compaction(
         self,
         summary: str,
-        first_kept_id: str | None,
-        usage: dict[str, Any] | None = None,
+        first_retained_entry_id: str | None,
+        model_usage: dict[str, Any] | None = None,
     ) -> Entry:
         """Record a compaction at the leaf."""
         entry = Entry(
-            new_id(self._by_id),
-            self._leaf_id,
-            COMPACTION,
-            {"summary": summary, "first_kept_id": first_kept_id},
-            usage,
+            entry_id=new_id(self._by_id),
+            parent_entry_id=self._leaf_id,
+            kind=EntryKind.COMPACTION,
+            payload={
+                "summary": summary,
+                "first_retained_entry_id": first_retained_entry_id,
+            },
+            model_usage=model_usage,
         )
         self._persist(entry)
-        self._leaf_id = entry.id
+        self._leaf_id = entry.entry_id
         return entry
 
     def append_tangent(
         self,
         question: str,
         answer: str,
-        usage: dict[str, Any] | None = None,
+        model_usage: dict[str, Any] | None = None,
     ) -> Entry:
         """Attach a side Q&A at the leaf without moving it."""
         entry = Entry(
-            new_id(self._by_id),
-            self._leaf_id,
-            TANGENT,
-            {"question": question, "answer": answer},
-            usage,
+            entry_id=new_id(self._by_id),
+            parent_entry_id=self._leaf_id,
+            kind=EntryKind.TANGENT,
+            payload={"question": question, "answer": answer},
+            model_usage=model_usage,
         )
         self._persist(entry)
         return entry
@@ -290,11 +307,11 @@ class Session:
         summaries and tangent answers add their tokens and cost but are not iterations."""
         stats = SessionStats()
         for entry in self.entries:
-            if entry.usage is None:
+            if entry.model_usage is None:
                 continue
-            stats.tokens_used += int(entry.usage.get("total_tokens", 0))
-            stats.cost_usd += float(entry.usage.get("cost_usd", 0))
-            if entry.type == MESSAGE:
+            stats.tokens_used += int(entry.model_usage.get("total_tokens", 0))
+            stats.cost_usd += float(entry.model_usage.get("cost_usd", 0))
+            if entry.kind == EntryKind.MESSAGE:
                 stats.iterations += 1
         stats.cost_usd = round(stats.cost_usd, 6)
         return stats
@@ -310,26 +327,26 @@ class Session:
         if target_id not in self._by_id:
             raise LookupError(target_id)
         target = self._by_id[target_id]
-        if target.type == LEAF:
+        if target.kind == EntryKind.LEAF_MOVE:
             raise ValueError(f"entry {target_id} is a leaf move, not a position")
-        if target.type == TANGENT:
+        if target.kind == EntryKind.TANGENT:
             raise ValueError(f"entry {target_id} is a tangent, not a position")
 
-        if target.type == MESSAGE and target.data.get("role") == "user":
+        if target.kind == EntryKind.MESSAGE and target.payload.get("role") == "user":
             target_id = (
-                target.parent_id or target_id
+                target.parent_entry_id or target_id
             )  # user entries always have parents
 
         branch = snap(branch_of(self.entries, target_id))
         if len(branch) < 2:
             raise ValueError(f"cannot move the leaf above the task (entry {target_id})")
 
-        landed = branch[-1].id
+        landed = branch[-1].entry_id
         move = Entry(
-            new_id(self._by_id),
-            self._leaf_id,
-            LEAF,
-            {"target_id": landed},
+            entry_id=new_id(self._by_id),
+            parent_entry_id=self._leaf_id,
+            kind=EntryKind.LEAF_MOVE,
+            payload={"target_entry_id": landed},
         )
         self._persist(move)
         self._leaf_id = landed

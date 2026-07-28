@@ -61,7 +61,9 @@ class Run:
             self.tokens_used += entry_usage["total_tokens"]
             self.cost_usd += entry_usage["cost_usd"]
 
-        self.session.append_message(llm.to_assistant_param(message), usage=entry_usage)
+        self.session.append_message(
+            llm.to_assistant_param(message), model_usage=entry_usage
+        )
 
     def handle_free_text(self, message: ChatCompletionMessage) -> str | None:
         """After a prose reply, force one finish call; accept prose if already forced."""

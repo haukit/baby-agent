@@ -56,10 +56,10 @@ def compact(session: Session) -> None:
     """Shrink the context by summarizing its middle into a compaction entry.
 
     The system prompt and task stay verbatim and a recent tail survives via
-    first_kept_id; everything between them is summarized. The original entries
-    stay in the session untouched, so the leaf can later move back past the
-    compaction. Never start the tail on a tool message: its assistant
-    tool_calls message must come with it."""
+    first_retained_entry_id; everything between them is summarized. The
+    original entries stay in the session untouched, so the leaf can later move
+    back past the compaction. Never start the tail on a tool message: its
+    assistant tool_calls message must come with it."""
     built = session.context()
     tail_start = max(2, len(built) - config.KEEP_RECENT_MESSAGES)
     while tail_start > 2 and built[tail_start][1]["role"] == "tool":
@@ -80,8 +80,8 @@ def compact(session: Session) -> None:
     summary = resp.choices[0].message.content or ""
     session.append_compaction(
         summary,
-        first_kept_id=built[tail_start][0].id,
-        usage=llm.usage_of(resp.usage, config.SUMMARY_MODEL),
+        first_retained_entry_id=built[tail_start][0].entry_id,
+        model_usage=llm.usage_of(resp.usage, config.SUMMARY_MODEL),
     )
     tracing.emit(
         "compaction",
@@ -109,7 +109,7 @@ def tangent(session: Session, question: str) -> str:
     )
     answer = resp.choices[0].message.content or ""
     session.append_tangent(
-        question, answer, usage=llm.usage_of(resp.usage, config.MODEL)
+        question, answer, model_usage=llm.usage_of(resp.usage, config.MODEL)
     )
     tracing.emit("tangent", question=question[:500], parent_id=session.leaf_id)
 

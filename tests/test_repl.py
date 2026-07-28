@@ -113,7 +113,7 @@ def test_slash_fork_moves_the_leaf_and_grows_a_sibling(
     def fork_command() -> str:
         """Fork at the finish reply, computed after the first run persisted."""
         finish_reply = only_session(Store()).entries[2]
-        return f"/fork {finish_reply.id}"
+        return f"/fork {finish_reply.entry_id}"
 
     feed_input(monkeypatch, ["the task", fork_command, "try B instead"])
 
@@ -237,7 +237,7 @@ def test_show_log_collapses_tool_stretches_by_default(
 
     out = capsys.readouterr().out
     assert "· 3 tool calls (read_file x2, run_shell)" in out
-    assert f"..{session.entries[-2].id}" in out  # the stretch keeps its last id
+    assert f"..{session.entries[-2].entry_id}" in out
     assert "the task" in out and "all done" in out
     assert "assistant -> read_file" not in out
 
@@ -271,7 +271,7 @@ def test_show_log_nests_only_at_branch_points(
 ) -> None:
     """A linear session stays in one column; siblings indent under their fork."""
     session = seeded_tree()
-    fork_point = session.entries[-2].id  # last tool reply of the stretch
+    fork_point = session.entries[-2].entry_id  # last tool reply of the stretch
     session.move_to(fork_point)
     session.append_message(cast(Any, {"role": "user", "content": "branch B"}))
 

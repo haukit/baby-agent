@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from baby_agent import agent, config, context, mcp, tracing
-from baby_agent.session import COMPACTION, LEAF, MESSAGE, TANGENT, Entry, Session
+from baby_agent.session import Entry, EntryKind, Session
 from baby_agent.store import Store
 
 try:  # line editing and input history for input(); absent on some platforms
@@ -37,12 +37,12 @@ def _oneline(text: str) -> str:
 
 def _preview(entry: Entry) -> str:
     """Build a compact label for one visible session-tree entry."""
-    if entry.type == COMPACTION:
-        return f"compaction: {entry.data.get('summary', '')[:60]}"
-    if entry.type == TANGENT:
-        return f"tangent: {_oneline(str(entry.data.get('question', '')))[:60]}"
+    if entry.kind == EntryKind.COMPACTION:
+        return f"compaction: {entry.payload.get('summary', '')[:60]}"
+    if entry.kind == EntryKind.TANGENT:
+        return f"tangent: {_oneline(str(entry.payload.get('question', '')))[:60]}"
 
-    message = entry.data
+    message = entry.payload
     role = str(message.get("role", "?"))
     calls = message.get("tool_calls", [])
     if calls:
@@ -57,11 +57,11 @@ def _preview(entry: Entry) -> str:
 
 def _is_loop_entry(entry: Entry) -> bool:
     """Return whether this entry is routine assistant/tool-loop traffic."""
-    if entry.type != MESSAGE:
+    if entry.kind != EntryKind.MESSAGE:
         return False
-    role = entry.data.get("role")
+    role = entry.payload.get("role")
     return role == "tool" or (
-        role == "assistant" and bool(entry.data.get("tool_calls"))
+        role == "assistant" and bool(entry.payload.get("tool_calls"))
     )
 
 
@@ -88,28 +88,30 @@ def show_log(session: Session, full: bool = False) -> None:
     # Re-index the append-only entry log by parent so it can be walked as a tree.
     children: dict[str | None, list[Entry]] = {}
     for entry in session.entries:
-        if entry.type == LEAF:
-            # LEAF entries only record pointer moves and so are not positions in the tree.
+        if entry.kind == EntryKind.LEAF_MOVE:
+            # Leaf-move entries only record pointer changes, so they are not positions.
             continue
-        children.setdefault(entry.parent_id, []).append(entry)
+        children.setdefault(entry.parent_entry_id, []).append(entry)
 
     # Mark nodes with side questions so the compact view can flag them.
-    tangent_parents = {e.parent_id for e in session.entries if e.type == TANGENT}
+    tangent_parents = {
+        e.parent_entry_id for e in session.entries if e.kind == EntryKind.TANGENT
+    }
 
     lines: list[str] = []
 
     def emit(entry: Entry, depth: int) -> None:
         """Emit one tree node with tangent and current-leaf markers."""
-        asked = " †" if entry.id in tangent_parents else ""
-        marker = "  <- leaf" if entry.id == leaf_id else ""
-        lines.append(f"{'  ' * depth}{entry.id} {_preview(entry)}{asked}{marker}")
+        asked = " †" if entry.entry_id in tangent_parents else ""
+        marker = "  <- leaf" if entry.entry_id == leaf_id else ""
+        lines.append(f"{'  ' * depth}{entry.entry_id} {_preview(entry)}{asked}{marker}")
 
     def emit_tangents(tangents: list[Entry], depth: int) -> None:
         """Emit side Q&As beneath their parent; full mode also previews answers."""
         for tangent in tangents:
-            lines.append(f"{'  ' * depth}~ {tangent.id}: {_preview(tangent)}")
+            lines.append(f"{'  ' * depth}~ {tangent.entry_id}: {_preview(tangent)}")
             if full:
-                answer = _oneline(str(tangent.data.get("answer", "")))
+                answer = _oneline(str(tangent.payload.get("answer", "")))
                 lines.append(f"{'  ' * depth}  {answer[:60]}")
 
     def walk(entry: Entry | None, depth: int) -> None:
@@ -125,7 +127,7 @@ def show_log(session: Session, full: bool = False) -> None:
 
             names: dict[str, int] = {}
             for e in pending:
-                for tc in e.data.get("tool_calls") or []:
+                for tc in e.payload.get("tool_calls") or []:
                     name = tc["function"]["name"]
                     names[name] = names.get(name, 0) + 1
 
@@ -139,22 +141,22 @@ def show_log(session: Session, full: bool = False) -> None:
             else:
                 what = f"{len(pending)} tool result{'s' if len(pending) > 1 else ''}"
 
-            lines.append(f"{'  ' * depth}· {what}  ..{pending[-1].id}")
+            lines.append(f"{'  ' * depth}· {what}  ..{pending[-1].entry_id}")
             pending.clear()
 
         while entry is not None:
-            kids = children.get(entry.id, [])
+            kids = children.get(entry.entry_id, [])
 
             # Tangents hang beside history; only non-tangent children continue it.
-            tangents = [k for k in kids if k.type == TANGENT]
-            mains = [k for k in kids if k.type != TANGENT]
+            tangents = [k for k in kids if k.kind == EntryKind.TANGENT]
+            mains = [k for k in kids if k.kind != EntryKind.TANGENT]
 
             # Never collapse a branch point, the current leaf, or an entry with
             # tangents: each carries information the compact tree needs to show.
             collapsible = (
                 not full
                 and _is_loop_entry(entry)
-                and entry.id != leaf_id
+                and entry.entry_id != leaf_id
                 and len(mains) <= 1
                 and not tangents
             )
@@ -185,12 +187,12 @@ def show_log(session: Session, full: bool = False) -> None:
 
 def show_tangents(session: Session) -> None:
     """Show every tangent beside the session position where it was asked."""
-    by_id = {e.id: e for e in session.entries}
+    by_id = {e.entry_id: e for e in session.entries}
 
     groups: dict[str | None, list[Entry]] = {}
     for entry in session.entries:
-        if entry.type == TANGENT:
-            groups.setdefault(entry.parent_id, []).append(entry)
+        if entry.kind == EntryKind.TANGENT:
+            groups.setdefault(entry.parent_entry_id, []).append(entry)
 
     if not groups:
         _page_if_tall("[no tangents in this session]\n")
@@ -201,8 +203,8 @@ def show_tangents(session: Session) -> None:
         parent = by_id.get(parent_id) if parent_id is not None else None
         lines.append(f"{parent_id} {_preview(parent)}" if parent else "(unknown entry)")
         for tangent in tangents:
-            lines.append(f"  ~ {_oneline(str(tangent.data.get('question', '')))}")
-            answer = str(tangent.data.get("answer", "")) or "[no answer recorded]"
+            lines.append(f"  ~ {_oneline(str(tangent.payload.get('question', '')))}")
+            answer = str(tangent.payload.get("answer", "")) or "[no answer recorded]"
             lines.extend(f"    {answer_line}" for answer_line in answer.splitlines())
         lines.append("")
 

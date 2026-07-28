@@ -468,4 +468,4 @@ def test_wrap_up_persists_its_final_answer(monkeypatch: pytest.MonkeyPatch) -> N
 
     loaded = session.Session.load("run-wrap", store.Store())
     assert loaded.messages()[-1] == {"role": "assistant", "content": "partial progress"}
-    assert loaded.entries[-1].usage is not None  # the wrap-up call is costed
+    assert loaded.entries[-1].model_usage is not None  # the wrap-up call is costed
