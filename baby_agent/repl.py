@@ -64,11 +64,24 @@ def _is_loop_entry(entry: Entry) -> bool:
     )
 
 
-def render_log(session: Session, full: bool = False) -> str:
-    """Render the session tree, collapsing routine tool traffic by default.
+def _page_if_tall(text: str) -> None:
+    """Print, or page when the text is taller than the terminal on a tty."""
+    height = text.count("\n") + 1
+    if sys.stdout.isatty() and height > shutil.get_terminal_size().lines:
+        pager = os.environ.get("PAGER") or "less -RFX"
+        try:
+            subprocess.run(shlex.split(pager), input=text.encode())
+            return
+        except OSError:
+            pass  # Pager unavailable; fall back to plain printing.
+    print(text, end="")
 
-    Entry ids are shown so the user can choose a /fork target; full=True
-    disables collapsing and shows every stored position."""
+
+def show_log(session: Session, full: bool = False) -> None:
+    """Show the session tree.
+
+    Routine tool traffic is collapsed by default; full=True shows every stored
+    position. Entry ids are shown so the user can choose a /fork target."""
     leaf_id = session.leaf_id
 
     # Re-index the append-only entry log by parent so it can be walked as a tree.
@@ -166,29 +179,11 @@ def render_log(session: Session, full: bool = False) -> str:
     for root in children.get(None, []):
         walk(root, 0)
 
-    return "\n".join(lines) + ("\n" if lines else "")
+    _page_if_tall("\n".join(lines) + ("\n" if lines else ""))
 
 
-def _display(text: str) -> None:
-    """Show text directly, or page it when interactive output will not fit."""
-    height = text.count("\n") + 1
-    if sys.stdout.isatty() and height > shutil.get_terminal_size().lines:
-        pager = os.environ.get("PAGER") or "less -RFX"
-        try:
-            subprocess.run(shlex.split(pager), input=text.encode())
-            return
-        except OSError:
-            pass  # Pager unavailable; fall back to plain printing.
-    print(text, end="")
-
-
-def print_log(session: Session, full: bool = False) -> None:
-    """Render the session tree and show it, paging when it outgrows the screen."""
-    _display(render_log(session, full))
-
-
-def render_tangents(session: Session) -> str:
-    """Render every tangent beside the session position where it was asked."""
+def show_tangents(session: Session) -> None:
+    """Show every tangent beside the session position where it was asked."""
     by_id = {e.id: e for e in session.entries}
 
     groups: dict[str | None, list[Entry]] = {}
@@ -197,7 +192,8 @@ def render_tangents(session: Session) -> str:
             groups.setdefault(entry.parent_id, []).append(entry)
 
     if not groups:
-        return "[no tangents in this session]\n"
+        _page_if_tall("[no tangents in this session]\n")
+        return
 
     lines: list[str] = []
     for parent_id, tangents in groups.items():
@@ -209,19 +205,14 @@ def render_tangents(session: Session) -> str:
             lines.extend(f"    {answer_line}" for answer_line in answer.splitlines())
         lines.append("")
 
-    return "\n".join(lines)
+    _page_if_tall("\n".join(lines))
 
 
-def print_tangents(session: Session) -> None:
-    """Show the session's saved tangent questions and answers."""
-    _display(render_tangents(session))
-
-
-def print_memory(store: Store) -> None:
-    """Print the project's memory file path and its saved notes."""
-    print(f"[memory file: {store.memory_path().resolve()}]")
+def show_memory(store: Store) -> None:
+    """Show the project's memory file path and its saved notes."""
     notes = store.load_memory()
-    print(notes if notes else "[no notes saved for this project]")
+    body = notes if notes else "[no notes saved for this project]"
+    _page_if_tall(f"[memory file: {store.memory_path().resolve()}]\n{body}\n")
 
 
 def install_recorder(session: Session) -> None:
@@ -276,7 +267,7 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
         print(HELP)
     elif command == "/memory":
         # Memory belongs to the project rather than a particular session.
-        print_memory(store)
+        show_memory(store)
     # The remaining commands inspect or mutate session-scoped state.
     elif (
         command
@@ -286,7 +277,7 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
         print("[no session yet; type a task first]")
     elif command == "/log":
         assert session is not None
-        print_log(session, full=len(parts) > 1 and parts[1] == "full")
+        show_log(session, full=len(parts) > 1 and parts[1] == "full")
     elif command == "/cost":
         assert session is not None
         stats = session.stats()
@@ -319,7 +310,7 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
                 print("\n[tangent interrupted; nothing saved]")
     elif command == "/tangents":
         assert session is not None
-        print_tangents(session)
+        show_tangents(session)
     elif command == "/compact":
         assert session is not None
         context.compact(llm.make_client(), session)

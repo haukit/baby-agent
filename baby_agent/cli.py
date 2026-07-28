@@ -90,19 +90,19 @@ def main() -> None:
     store = Store()
 
     if args.memory:
-        repl.print_memory(store)
+        repl.show_memory(store)
         return
 
     if args.log is not None:
         try:
-            repl.print_log(Session.load(args.log, store), full=args.full)
+            repl.show_log(Session.load(args.log, store), full=args.full)
         except LookupError:
             sys.exit(f"No saved session {args.log!r}.")
         return
 
     if args.tangents is not None:
         try:
-            repl.print_tangents(Session.load(args.tangents, store))
+            repl.show_tangents(Session.load(args.tangents, store))
         except LookupError:
             sys.exit(f"No saved session {args.tangents!r}.")
         return

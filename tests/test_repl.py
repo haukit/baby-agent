@@ -225,49 +225,56 @@ def seeded_tree() -> Session:
     return session
 
 
-def test_render_log_collapses_tool_stretches_by_default() -> None:
+def test_show_log_collapses_tool_stretches_by_default(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """The condensed view folds a tool-use stretch into one line with its last id."""
     session = seeded_tree()
 
-    rendered = repl.render_log(session)
+    repl.show_log(session)
 
-    assert "· 3 tool calls (read_file x2, run_shell)" in rendered
-    assert f"..{session.entries[-2].id}" in rendered  # the stretch keeps its last id
-    assert "the task" in rendered and "all done" in rendered
-    assert "assistant -> read_file" not in rendered
+    out = capsys.readouterr().out
+    assert "· 3 tool calls (read_file x2, run_shell)" in out
+    assert f"..{session.entries[-2].id}" in out  # the stretch keeps its last id
+    assert "the task" in out and "all done" in out
+    assert "assistant -> read_file" not in out
 
 
-def test_render_log_full_shows_every_entry() -> None:
+def test_show_log_full_shows_every_entry(capsys: pytest.CaptureFixture[str]) -> None:
     """/log full prints the whole stretch, one entry per line."""
     session = seeded_tree()
 
-    rendered = repl.render_log(session, full=True)
+    repl.show_log(session, full=True)
 
-    assert "assistant -> read_file, read_file, run_shell" in rendered
-    assert "·" not in rendered  # nothing is collapsed
+    out = capsys.readouterr().out
+    assert "assistant -> read_file, read_file, run_shell" in out
+    assert "·" not in out  # nothing is collapsed
 
 
-def test_render_log_previews_the_payload_not_the_frame() -> None:
+def test_show_log_previews_the_payload_not_the_frame(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Tool result previews show the data, not the untrusted-data declaration."""
     session = seeded_tree()
 
-    rendered = repl.render_log(session, full=True)
+    repl.show_log(session, full=True)
 
-    assert "output of c0" in rendered
-    assert "Content returned by" not in rendered
-    for line in rendered.splitlines():
-        assert "\n" not in line  # multi-line payloads flatten to one preview line
+    out = capsys.readouterr().out
+    assert "output of c0" in out
+    assert "Content returned by" not in out
 
 
-def test_render_log_nests_only_at_branch_points() -> None:
+def test_show_log_nests_only_at_branch_points(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """A linear session stays in one column; siblings indent under their fork."""
     session = seeded_tree()
     fork_point = session.entries[-2].id  # last tool reply of the stretch
     session.move_to(fork_point)
     session.append_message(cast(Any, {"role": "user", "content": "branch B"}))
 
-    rendered = repl.render_log(session, full=True)
-    lines = rendered.splitlines()
+    repl.show_log(session, full=True)
+    lines = capsys.readouterr().out.splitlines()
 
     assert all(
         not line.startswith("  ") or "branch" in line or "all done" in line
@@ -341,34 +348,42 @@ def test_slash_tangents_prints_the_review(
     assert "~ what is X?" in out
 
 
-def test_render_log_sets_tangents_beside_the_branch() -> None:
+def test_show_log_sets_tangents_beside_the_branch(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """A tangent renders as an indented ~ line and marks its entry with †."""
     session = seeded_tree()
     session.append_tangent("what is X?", "- X: a thing")
 
-    rendered = repl.render_log(session)
-    lines = rendered.splitlines()
+    repl.show_log(session)
+    out = capsys.readouterr().out
+    lines = out.splitlines()
 
     (marked,) = [line for line in lines if "†" in line]
     assert "all done" in marked and "<- leaf" in marked
     (tangent_line,) = [line for line in lines if "~" in line]
     assert tangent_line.startswith("  ~ ")
     assert "tangent: what is X?" in tangent_line
-    assert "- X: a thing" not in rendered  # answers stay out of the condensed view
+    assert "- X: a thing" not in out  # answers stay out of the condensed view
 
 
-def test_render_log_full_shows_tangent_answers() -> None:
+def test_show_log_full_shows_tangent_answers(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """/log full adds the answer preview under each tangent line."""
     session = seeded_tree()
     session.append_tangent("what is X?", "- X: a thing")
 
-    rendered = repl.render_log(session, full=True)
+    repl.show_log(session, full=True)
 
-    assert "tangent: what is X?" in rendered
-    assert "- X: a thing" in rendered
+    out = capsys.readouterr().out
+    assert "tangent: what is X?" in out
+    assert "- X: a thing" in out
 
 
-def test_render_log_splits_a_stretch_at_a_tangent() -> None:
+def test_show_log_splits_a_stretch_at_a_tangent(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """A tangent asked mid-stretch surfaces its entry instead of hiding it."""
     session = Session.begin(
         "sess-mid",
@@ -393,47 +408,57 @@ def test_render_log_splits_a_stretch_at_a_tangent() -> None:
     session.append_tangent("what is X?", "- X: a thing")
     session.append_message(cast(Any, {"role": "assistant", "content": "all done"}))
 
-    rendered = repl.render_log(session)
+    repl.show_log(session)
 
-    assert "· 1 tool call (read_file)" in rendered  # the head still collapses
-    assert "tool: out †" in rendered  # the annotated entry surfaces
-    assert "~" in rendered
+    out = capsys.readouterr().out
+    assert "· 1 tool call (read_file)" in out  # the head still collapses
+    assert "tool: out †" in out  # the annotated entry surfaces
+    assert "~" in out
 
 
-def test_render_tangents_groups_by_entry_with_full_answers() -> None:
+def test_show_tangents_groups_by_entry_with_full_answers(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """/tangents lists every Q&A under the entry it annotates, answers unabridged."""
     session = seeded_tree()
     parent = session.leaf_id
     session.append_tangent("what is X?", "- X: a thing\n- also: more detail")
     session.append_tangent("and Y?", "- Y: another")
 
-    rendered = repl.render_tangents(session)
+    repl.show_tangents(session)
 
-    assert f"{parent} assistant: all done" in rendered
-    assert "  ~ what is X?" in rendered
-    assert "    - X: a thing" in rendered
-    assert "    - also: more detail" in rendered  # multi-line answers survive whole
-    assert "  ~ and Y?" in rendered
-    assert "    - Y: another" in rendered
+    out = capsys.readouterr().out
+    assert f"{parent} assistant: all done" in out
+    assert "  ~ what is X?" in out
+    assert "    - X: a thing" in out
+    assert "    - also: more detail" in out  # multi-line answers survive whole
+    assert "  ~ and Y?" in out
+    assert "    - Y: another" in out
 
 
-def test_render_tangents_reports_an_empty_session() -> None:
+def test_show_tangents_reports_an_empty_session(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Without tangents, /tangents says so instead of printing blankness."""
     session = seeded_tree()
 
-    assert "[no tangents in this session]" in repl.render_tangents(session)
+    repl.show_tangents(session)
+
+    assert "[no tangents in this session]" in capsys.readouterr().out
 
 
-def test_display_prints_plainly_when_not_a_tty(
+def test_page_if_tall_prints_plainly_when_not_a_tty(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Without a terminal the pager is not invoked."""
-    repl._display("one line\n")
+    repl._page_if_tall("one line\n")
 
     assert capsys.readouterr().out == "one line\n"
 
 
-def test_display_pages_tall_output_on_a_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_page_if_tall_pages_tall_output_on_a_tty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Tall output on a tty goes through $PAGER instead of scrolling past."""
     from types import SimpleNamespace
 
@@ -453,7 +478,7 @@ def test_display_pages_tall_output_on_a_tty(monkeypatch: pytest.MonkeyPatch) -> 
     )
     monkeypatch.setenv("PAGER", "less -RFX")
 
-    repl._display("x\n" * 10)
+    repl._page_if_tall("x\n" * 10)
 
     assert paged["argv"] == ["less", "-RFX"]
     assert paged["text"] == b"x\n" * 10
