@@ -3,6 +3,7 @@
 from typing import Any, cast
 
 from baby_agent import context, tools
+from baby_agent.store import Store
 
 
 def as_dicts(messages: Any) -> list[dict[str, Any]]:
@@ -41,20 +42,25 @@ def test_only_external_tools_are_marked_untrusted() -> None:
     assert tools.UNTRUSTED_TOOLS == {"read_file", "run_shell"}
 
 
-def test_build_messages_without_memory_is_system_and_task() -> None:
-    """Empty memory seeds exactly [system, task] with no memory block."""
-    messages = as_dicts(context.build_messages("do the thing", ""))
+def test_seed_session_without_memory_is_system_and_task() -> None:
+    """With nothing remembered, a new session seeds exactly [system, task]."""
+    session = context.seed_session(Store(), "do the thing")
 
+    messages = as_dicts(session.messages())
     assert len(messages) == 2
     assert messages[0]["role"] == "system"
     assert messages[1] == {"role": "user", "content": "do the thing"}
     assert "Notes you saved" not in str(messages[0]["content"])
 
 
-def test_build_messages_folds_memory_into_the_system_message() -> None:
+def test_seed_session_folds_memory_into_the_system_message() -> None:
     """Saved notes ride inside messages[0], preserving the [system, task] shape."""
-    messages = as_dicts(context.build_messages("next task", "- the user prefers tabs"))
+    store = Store()
+    store.remember("the user prefers tabs")
 
+    session = context.seed_session(store, "next task")
+
+    messages = as_dicts(session.messages())
     assert len(messages) == 2  # compact() depends on messages[0:2]
     assert messages[1]["content"] == "next task"
     assert "the user prefers tabs" in str(messages[0]["content"])

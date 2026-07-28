@@ -8,7 +8,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime
 
 from baby_agent import agent, config, context, llm, mcp, tools, tracing
 from baby_agent.session import COMPACTION, LEAF, MESSAGE, TANGENT, Entry, Session
@@ -215,21 +214,13 @@ def show_memory(store: Store) -> None:
     _page_if_tall(f"[memory file: {store.memory_path().resolve()}]\n{body}\n")
 
 
-def install_recorder(session: Session) -> None:
-    """Route trace events to the session's trace file."""
-    trace_path = session.store.trace_path(session.id)
-    tracing.recorder = tracing.Recorder([tracing.JsonlSink(trace_path)])
-
-
 def _run_turn(store: Store, session: Session | None, line: str) -> Session:
     """Run one prompt against the session, creating that session on the first turn."""
     first = session is None
     if session is None:
-        session_id = datetime.today().strftime("%Y%m%d-%H%M%S")
-        memory = store.load_memory()
-        session = Session.begin(session_id, store, context.build_messages(line, memory))
-        install_recorder(session)
-        print(f"[session {session_id}]")
+        session = context.seed_session(store, line)
+        tracing.record_to(session.store.trace_path(session.id))
+        print(f"[session {session.id}]")
     else:
         session.append_message({"role": "user", "content": line})
 
@@ -327,7 +318,7 @@ def repl(store: Store, session: Session | None) -> None:
     print(f"baby-agent | {where} in {config.WORKDIR} | /help for commands")
 
     if session is not None:
-        install_recorder(session)
+        tracing.record_to(session.store.trace_path(session.id))
 
     # Keep one MCP registry connected across all turns instead of reconnecting
     # and rediscovering server tools for every prompt.

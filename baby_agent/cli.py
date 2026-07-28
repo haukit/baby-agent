@@ -2,7 +2,6 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass
-from datetime import datetime
 
 from baby_agent import agent, config, context, llm, mcp, repl, tracing
 from baby_agent.session import Session
@@ -130,7 +129,7 @@ def main() -> None:
                 )
 
         if args.tangent is not None:
-            repl.install_recorder(session)
+            tracing.record_to(session.store.trace_path(session.id))
             answer = context.tangent(llm.make_client(), session, args.tangent.strip())
             print(f"\n{answer}")
             print(f"[session cost: ${session.stats().cost_usd:.4f}]")
@@ -143,17 +142,14 @@ def main() -> None:
         session.append_message(context.redirect_message(args.message))
 
     elif args.task is not None:
-        session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-        memory = store.load_memory()
-        session = Session.begin(
-            session_id, store, context.build_messages(args.task, memory)
-        )
+        session = context.seed_session(store, args.task)
+        session_id = session.id
 
     else:
         repl.repl(store, None)  # no task, no resume: interactive from scratch
         return
 
-    repl.install_recorder(session)
+    tracing.record_to(session.store.trace_path(session.id))
 
     # Servers connect after the recorder so their connect events are traced,
     # and before run_start so the emit can record which ones came up.

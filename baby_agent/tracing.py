@@ -46,8 +46,15 @@ class Recorder:
             sink.handle(record)
 
 
-# Installed by main; module-level so any layer can emit without threading it through.
+# Installed by the entry points; module-level so any layer can emit without
+# threading it through.
 recorder: Recorder | None = None
+
+
+def record_to(path: Path) -> None:
+    """Route all trace events to a JSONL file at path."""
+    global recorder
+    recorder = Recorder([JsonlSink(path)])
 
 
 def emit(event: str, **fields: object) -> None:
