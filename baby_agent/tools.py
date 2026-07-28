@@ -1,6 +1,7 @@
 """The agent's tools."""
 
 import concurrent.futures
+import inspect
 import json
 import os
 import shlex
@@ -366,56 +367,63 @@ TOOL_FUNCTIONS = {
 }
 
 
-def execute_tool(name: str, arguments: str) -> str:
-    """Run the named tool, converting expected failures into model-readable errors."""
+def _invoke_tool(name: str, arguments: str) -> str:
+    """Invoke one tool, returning successful output and raising expected failures."""
     try:
         args = json.loads(arguments)
     except json.JSONDecodeError as e:
-        return f"Error: tool arguments were not valid JSON: {e}"
+        raise ToolError(f"tool arguments were not valid JSON: {e}") from None
+
+    # Function tools always receive an object. Check this once before routing so
+    # builtins and MCP tools reject malformed calls in the same way.
+    if not isinstance(args, dict):
+        raise ToolError(f"bad arguments for {name}: expected a JSON object.")
 
     if mcp.registry is not None and mcp.registry.owns(name):
-        return _execute_mcp_tool(name, args, arguments)
+        if mcp.registry.requires_approval(name) and not approve(
+            f"{name}: {arguments[:200]}"
+        ):
+            raise ToolError(
+                "the user declined this tool call. "
+                "Ask for guidance or try a different approach."
+            )
+        return mcp.registry.call(name, args)
 
     fn = TOOL_FUNCTIONS.get(name)
     if fn is None:
-        return f"Error: unknown tool {name!r}. Available: {', '.join(TOOL_FUNCTIONS)}."
+        raise ToolError(
+            f"unknown tool {name!r}. Available: {', '.join(TOOL_FUNCTIONS)}."
+        )
+
+    # Convert argument-binding TypeErrors into ToolErrors for the model, while
+    # allowing TypeErrors raised inside the tool to surface as implementation bugs.
+    try:
+        inspect.signature(fn).bind(**args)
+    except TypeError as e:
+        raise ToolError(f"bad arguments for {name}: {e}") from None
 
     try:
         return fn(**args)
-    except TypeError as e:
-        return f"Error: bad arguments for {name}: {e}"
-    except ToolError as e:
-        return f"Error: {e}"
+    except ToolError:
+        raise
     except (OSError, UnicodeDecodeError) as e:
-        return f"Error: {e!r}"
+        raise ToolError(repr(e)) from None
 
 
-def _execute_mcp_tool(name: str, args: Any, arguments: str) -> str:
-    """Route one namespaced tool call to the active MCP registry."""
-    assert mcp.registry is not None
-
-    if not isinstance(args, dict):
-        return f"Error: bad arguments for {name}: expected a JSON object."
-
-    if mcp.registry.requires_approval(name) and not approve(
-        f"{name}: {arguments[:200]}"
-    ):
-        return "Error: the user declined this tool call. Ask for guidance or try a different approach."
-
-    try:
-        return mcp.registry.call(name, args)
-    except ToolError as e:
-        return f"Error: {e}"
-
-
-def run_tool_call(call: Any) -> tuple[str, str]:
+def execute_tool_call(call: Any) -> tuple[str, str]:
     """Execute one function tool call and return (tool_call_id, framed_result)."""
     fn = call.function
     print(f"-> {fn.name} ({fn.arguments[:200]})")
 
     start = time.monotonic()
-    result = truncate(execute_tool(fn.name, fn.arguments), config.MAX_TOOL_RESULT_CHARS)
-    is_error = result.startswith("Error:")
+    try:
+        result = _invoke_tool(fn.name, fn.arguments)
+        is_error = False
+    except ToolError as e:
+        result = f"Error: {e}"
+        is_error = True
+
+    result = truncate(result, config.MAX_TOOL_RESULT_CHARS)
     if is_untrusted(fn.name) and not is_error:
         result = wrap_untrusted(fn.name, result)
 
@@ -439,11 +447,11 @@ def execute_tool_calls(calls: list[Any]) -> list[tuple[str, str]]:
     if not calls:
         return []
     if len(calls) == 1:
-        return [run_tool_call(calls[0])]
+        return [execute_tool_call(calls[0])]
 
     workers = min(len(calls), config.MAX_PARALLEL_TOOLS)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(run_tool_call, calls))  # map preserves input order
+        return list(pool.map(execute_tool_call, calls))  # map preserves input order
 
 
 UNTRUSTED_TOOLS = {"read_file", "run_shell"}

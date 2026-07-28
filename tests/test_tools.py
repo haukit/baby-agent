@@ -126,15 +126,47 @@ def test_run_shell_gates_arbitrary_code_on_approval(
         ("read_file", '{"path": ', "not valid JSON"),
         ("teleport", '{"x": 1}', "unknown tool"),
         ("read_file", '{"paht": "x"}', "bad arguments"),
+        ("read_file", '["x"]', "expected a JSON object"),
     ],
 )
-def test_execute_tool_returns_errors_as_strings(
+def test_execute_tool_call_returns_errors_as_strings(
     name: str, arguments: str, fragment: str
 ) -> None:
     """Malformed calls become "Error: ..." results the model can self-correct on."""
-    result = tools.execute_tool(name, arguments)
+    _, result = tools.execute_tool_call(make_tool_call("c1", name, arguments))
 
     assert result.startswith("Error:") and fragment in result
+
+
+def test_successful_error_prefixed_file_content_is_still_untrusted(
+    monkeypatch: Any,
+) -> None:
+    """File data that resembles an error must not escape the untrusted-data frame."""
+    monkeypatch.setattr(
+        tools,
+        "TOOL_FUNCTIONS",
+        {"read_file": lambda path: "Error: this is successful file content"},
+    )
+
+    call = make_tool_call("c1", "read_file", '{"path": "message.txt"}')
+    _, result = tools.execute_tool_call(call)
+
+    assert tools._UNTRUSTED_OPEN in result
+    assert tools.unwrap_untrusted(result) == "Error: this is successful file content"
+
+
+def test_internal_type_errors_are_not_reported_as_bad_model_arguments(
+    monkeypatch: Any,
+) -> None:
+    """A bug inside a correctly called tool must remain visible to the developer."""
+
+    def broken() -> str:
+        raise TypeError("implementation bug")
+
+    monkeypatch.setattr(tools, "TOOL_FUNCTIONS", {"broken": broken})
+
+    with pytest.raises(TypeError, match="implementation bug"):
+        tools.execute_tool_call(make_tool_call("c1", "broken", "{}"))
 
 
 def test_execute_tool_calls_preserves_order(monkeypatch: Any) -> None:

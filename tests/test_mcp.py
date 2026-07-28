@@ -142,7 +142,7 @@ def test_duplicate_tool_names_keep_the_first_registration() -> None:
     assert param["function"].get("description") == "first"
 
 
-# --- Routing through execute_tool / run_tool_call ---
+# --- Routing through tool execution ---
 
 
 class StubRegistry:
@@ -199,13 +199,21 @@ def install_stub(monkeypatch: pytest.MonkeyPatch, stub: StubRegistry) -> StubReg
     return stub
 
 
-def test_execute_tool_routes_namespaced_names_to_the_registry(
+def execute(name: str, arguments: str) -> str:
+    """Execute one fake protocol call and return its model-facing result."""
+    call = make_tool_call("c1", name, arguments)
+    return tools.execute_tool_call(call)[1]
+
+
+def test_execute_tool_call_routes_namespaced_names_to_the_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An owned name reaches the registry with its parsed arguments."""
     stub = install_stub(monkeypatch, StubRegistry())
 
-    assert tools.execute_tool("mcp__docs__lookup", '{"q": "fastapi"}') == "docs say hi"
+    result = execute("mcp__docs__lookup", '{"q": "fastapi"}')
+
+    assert tools.unwrap_untrusted(result) == "docs say hi"
     assert stub.calls == [("mcp__docs__lookup", {"q": "fastapi"})]
 
 
@@ -215,7 +223,7 @@ def test_a_failing_mcp_call_becomes_a_model_readable_error(
     """ToolError from the registry surfaces as the standard Error: string."""
     install_stub(monkeypatch, StubRegistry(error="MCP server 'docs' is not running."))
 
-    result = tools.execute_tool("mcp__docs__lookup", "{}")
+    result = execute("mcp__docs__lookup", "{}")
     assert result == "Error: MCP server 'docs' is not running."
 
 
@@ -223,7 +231,7 @@ def test_non_object_arguments_are_rejected(monkeypatch: pytest.MonkeyPatch) -> N
     """A JSON array of arguments cannot be a tool call payload."""
     stub = install_stub(monkeypatch, StubRegistry())
 
-    result = tools.execute_tool("mcp__docs__lookup", '["x"]')
+    result = execute("mcp__docs__lookup", '["x"]')
     assert result.startswith("Error: bad arguments")
     assert stub.calls == []
 
@@ -234,7 +242,7 @@ def test_unknown_names_still_report_unknown_tool(
     """A namespaced name the registry does not own falls through to the builtin path."""
     install_stub(monkeypatch, StubRegistry())
 
-    result = tools.execute_tool("mcp__other__thing", "{}")
+    result = execute("mcp__other__thing", "{}")
     assert result.startswith("Error: unknown tool")
 
 
@@ -245,9 +253,21 @@ def test_mcp_results_are_wrapped_as_untrusted_data(
     install_stub(monkeypatch, StubRegistry())
     call = make_tool_call("c1", "mcp__docs__lookup", '{"q": "x"}')
 
-    _, framed = tools.run_tool_call(call)
+    _, framed = tools.execute_tool_call(call)
     assert "<<<UNTRUSTED_DATA>>>" in framed
     assert tools.unwrap_untrusted(framed) == "docs say hi"
+
+
+def test_error_prefixed_mcp_content_is_still_untrusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Successful MCP data that resembles an error must remain inside the frame."""
+    install_stub(monkeypatch, StubRegistry(result="Error: successful server content"))
+
+    result = execute("mcp__docs__lookup", "{}")
+
+    assert tools._UNTRUSTED_OPEN in result
+    assert tools.unwrap_untrusted(result) == "Error: successful server content"
 
 
 def test_a_gated_server_call_is_declined_without_approval(
@@ -257,7 +277,7 @@ def test_a_gated_server_call_is_declined_without_approval(
     stub = install_stub(monkeypatch, StubRegistry(require_approval=True))
     monkeypatch.setattr(tools, "approve", lambda description: False)
 
-    result = tools.execute_tool("mcp__docs__lookup", "{}")
+    result = execute("mcp__docs__lookup", "{}")
     assert result.startswith("Error: the user declined")
     assert stub.calls == []
 
@@ -269,7 +289,9 @@ def test_auto_approve_lets_gated_calls_through(
     monkeypatch.setenv("AGENT_AUTO_APPROVE", "1")
     install_stub(monkeypatch, StubRegistry(require_approval=True))
 
-    assert tools.execute_tool("mcp__docs__lookup", "{}") == "docs say hi"
+    result = execute("mcp__docs__lookup", "{}")
+
+    assert tools.unwrap_untrusted(result) == "docs say hi"
 
 
 # --- The per-run tool list ---
@@ -333,7 +355,7 @@ def echo_server_config(
 def test_registry_end_to_end_against_a_real_stdio_server(
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """Connect, discover, call through execute_tool, and shut down cleanly."""
+    """Connect, discover, call through the registry, and shut down cleanly."""
     registry = mcp.Registry()
     registry.connect([echo_server_config()])
     try:
