@@ -38,7 +38,7 @@ def compact(client: OpenAI, session: Session) -> None:
     session.append_compaction(
         summary,
         first_kept_id=built[tail_start][0].id,
-        usage=llm.usage_of(resp.usage, config.SUMMARY_PROMPT),
+        usage=llm.usage_of(resp.usage, config.SUMMARY_MODEL),
     )
     tracing.emit(
         "compaction",

@@ -2,9 +2,10 @@
 
 from typing import Any, cast
 
-from helpers import ScriptedClient, assert_protocol_valid, make_message
+import pytest
+from helpers import ScriptedClient, assert_protocol_valid, make_message, make_usage
 
-from baby_agent import context, store, tools
+from baby_agent import config, context, store, tools
 from baby_agent.session import Session
 
 
@@ -116,6 +117,25 @@ def test_a_second_compaction_folds_in_the_first_summary() -> None:
     # The first summary was part of the middle the second compaction absorbed.
     payload = str(second.calls[0]["messages"][1]["content"])
     assert "SUMMARY-TEXT" in payload
+
+
+def test_compaction_usage_is_priced_with_the_summary_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The compaction entry's cost uses the summary model's pricing."""
+    monkeypatch.setattr(config, "SUMMARY_MODEL", "gpt-5-nano")
+    client = ScriptedClient(
+        [make_message(content="SUMMARY-TEXT")],
+        usage=make_usage(prompt=1000000, completion=0, total=1000000),
+    )
+    session = build_session("run-cost", rounds=11)
+
+    context.compact(client, session)  # type: ignore[arg-type]
+
+    compaction = session.entries[-1]
+    assert compaction.usage is not None
+    # gpt-5-nano input rate: 0.05 USD / 1M tokens
+    assert compaction.usage["cost_usd"] == pytest.approx(0.05)
 
 
 def test_truncate_keeps_head_and_tail_and_reports_the_gap() -> None:
