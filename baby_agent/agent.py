@@ -15,7 +15,10 @@ class Run:
         self.session = session
 
         self.client = llm.make_client()
-        self.tools = tools.TOOLS + mcp.tool_params()
+        # The model sees schemas for both builtin and MCP tools. This function map
+        # covers builtins only; MCP calls are routed through mcp.registry.
+        self.tool_schemas = tools.BUILTIN_TOOL_SCHEMAS + mcp.tool_schemas()
+        self.tool_functions_by_name = tools.tool_functions_by_name(session.store)
 
         self.tokens_used = 0
         self.iterations = 0
@@ -41,7 +44,7 @@ class Run:
             self.client,
             model=config.MODEL,
             messages=self.messages,
-            tools=self.tools,
+            tools=self.tool_schemas,
             tool_choice=config.FINISH_TOOL_CHOICE if self.forcing_finish else "auto",
         )
         self._last_usage = resp.usage
@@ -86,7 +89,9 @@ class Run:
 
         # Answer non-finish calls first so the context stays protocol-valid even
         # when the model batched finish alongside other work.
-        for call_id, result in tools.execute_tool_calls(others):
+        for call_id, result in tools.execute_tool_calls(
+            others, self.tool_functions_by_name
+        ):
             self.session.append_message(
                 {"role": "tool", "tool_call_id": call_id, "content": result}
             )
@@ -132,7 +137,7 @@ class Run:
             self.client,
             model=config.MODEL,
             messages=self.messages,
-            tools=self.tools,
+            tools=self.tool_schemas,
             tool_choice="none",
         )
 
@@ -158,7 +163,6 @@ def _trace_end(run: Run, outcome: str) -> None:
 def run_agent(session: Session) -> str:
     """Drive the agent loop until finish, a plain answer, or a run limit."""
     run = Run(session)
-    tools.use_store(session.store)  # bind remember to this session's store
 
     for _ in range(config.MAX_ITERATIONS):
         if run.over_budget():

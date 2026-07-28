@@ -1,4 +1,4 @@
-"""The agent's tools."""
+"""Builtin tool definitions and shared execution for builtin and MCP tools."""
 
 import concurrent.futures
 import inspect
@@ -7,6 +7,7 @@ import os
 import shlex
 import subprocess
 import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,7 @@ else:
         f"Times out after {config.COMMAND_TIMEOUT_SECONDS} seconds."
     )
 
-TOOLS: list[ChatCompletionFunctionToolParam] = [
+BUILTIN_TOOL_SCHEMAS: list[ChatCompletionFunctionToolParam] = [
     {
         "type": "function",
         "function": {
@@ -323,25 +324,6 @@ def _run_local(command: str) -> subprocess.CompletedProcess[str]:
         ) from None
 
 
-# The active session's store, so the stateless remember tool can reach them.
-# Set by run_agent for the run's lifetime; falls back to a fresh store if unset.
-_store: Store | None = None
-
-
-def use_store(store: Store) -> None:
-    """Point the remember tool at the active session's store."""
-    global _store
-    _store = store
-
-
-def remember(note: str) -> str:
-    """Save a durable fact to this project's memory via the active store."""
-    active = _store if _store is not None else Store()
-    result = active.remember(note)
-    tracing.emit("remember", note=note, duplicate=result.startswith("Already"))
-    return result
-
-
 def ask_user(question: str) -> str:
     """Ask the human a clarifying question and return their answer as trusted input."""
     try:
@@ -357,17 +339,29 @@ def ask_user(question: str) -> str:
     return answer
 
 
-TOOL_FUNCTIONS = {
-    "read_file": read_file,
-    "write_file": write_file,
-    "edit_file": edit_file,
-    "run_shell": run_shell,
-    "ask_user": ask_user,
-    "remember": remember,
-}
+ToolFunctionsByName = Mapping[str, Callable[..., str]]
 
 
-def _invoke_tool(name: str, arguments: str) -> str:
+def tool_functions_by_name(store: Store) -> ToolFunctionsByName:
+    """Map builtin tool names to functions.
+
+    The current run's Store is required because remember must persist through
+    the Store attached to that run's Session."""
+    return {
+        "read_file": read_file,
+        "write_file": write_file,
+        "edit_file": edit_file,
+        "run_shell": run_shell,
+        "ask_user": ask_user,
+        "remember": store.remember,
+    }
+
+
+def _invoke_tool(
+    name: str,
+    arguments: str,
+    functions_by_name: ToolFunctionsByName,
+) -> str:
     """Invoke one tool, returning successful output and raising expected failures."""
     try:
         args = json.loads(arguments)
@@ -389,10 +383,10 @@ def _invoke_tool(name: str, arguments: str) -> str:
             )
         return mcp.registry.call(name, args)
 
-    fn = TOOL_FUNCTIONS.get(name)
+    fn = functions_by_name.get(name)
     if fn is None:
         raise ToolError(
-            f"unknown tool {name!r}. Available: {', '.join(TOOL_FUNCTIONS)}."
+            f"unknown tool {name!r}. Available: {', '.join(functions_by_name)}."
         )
 
     # Convert argument-binding TypeErrors into ToolErrors for the model, while
@@ -410,14 +404,17 @@ def _invoke_tool(name: str, arguments: str) -> str:
         raise ToolError(repr(e)) from None
 
 
-def execute_tool_call(call: Any) -> tuple[str, str]:
+def execute_tool_call(
+    call: Any,
+    functions_by_name: ToolFunctionsByName,
+) -> tuple[str, str]:
     """Execute one function tool call and return (tool_call_id, framed_result)."""
     fn = call.function
     print(f"-> {fn.name} ({fn.arguments[:200]})")
 
     start = time.monotonic()
     try:
-        result = _invoke_tool(fn.name, fn.arguments)
+        result = _invoke_tool(fn.name, fn.arguments, functions_by_name)
         is_error = False
     except ToolError as e:
         result = f"Error: {e}"
@@ -442,16 +439,26 @@ def execute_tool_call(call: Any) -> tuple[str, str]:
     return call.id, result
 
 
-def execute_tool_calls(calls: list[Any]) -> list[tuple[str, str]]:
+def execute_tool_calls(
+    calls: list[Any],
+    functions_by_name: ToolFunctionsByName,
+) -> list[tuple[str, str]]:
     """Run a turn's tool calls, in parallel when the model requested several"""
     if not calls:
         return []
     if len(calls) == 1:
-        return [execute_tool_call(calls[0])]
+        return [execute_tool_call(calls[0], functions_by_name)]
 
     workers = min(len(calls), config.MAX_PARALLEL_TOOLS)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(execute_tool_call, calls))  # map preserves input order
+        # The run never mutates this mapping, so every worker can share it safely.
+        # map preserves model call order even when execution finishes out of order.
+        return list(
+            pool.map(
+                lambda call: execute_tool_call(call, functions_by_name),
+                calls,
+            )
+        )
 
 
 UNTRUSTED_TOOLS = {"read_file", "run_shell"}

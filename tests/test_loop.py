@@ -295,16 +295,22 @@ def test_resuming_accumulates_onto_the_earlier_run(
 
 
 class RecordingStore(store.Store):
-    """A store that records the append_entry calls the loop makes through it."""
+    """A store that records persistence operations routed through it."""
 
     def __init__(self) -> None:
-        """Start with no recorded entries."""
+        """Start with no recorded entries or memory notes."""
         self.appends: list[str] = []
+        self.notes: list[str] = []
 
     def append_entry(self, session_id: str, entry: dict[str, Any]) -> None:
         """Record the session id, then persist normally."""
         self.appends.append(session_id)
         super().append_entry(session_id, entry)
+
+    def remember(self, note: str) -> str:
+        """Record a memory note without writing it to the filesystem."""
+        self.notes.append(note)
+        return f"Saved to memory: {note}"
 
 
 def test_run_agent_persists_through_the_injected_store(
@@ -327,6 +333,37 @@ def test_run_agent_persists_through_the_injected_store(
 
     assert recording.appends  # the run was persisted through the injected store
     assert set(recording.appends) == {"run-store"}
+
+
+def test_remember_uses_the_run_session_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The remember tool persists through the Store attached to this run's Session."""
+    install(
+        monkeypatch,
+        ScriptedClient(
+            [
+                make_message(
+                    tool_calls=[
+                        make_tool_call(
+                            "c1",
+                            "remember",
+                            '{"note": "the project targets Python 3.13"}',
+                        )
+                    ]
+                ),
+                make_message(
+                    tool_calls=[make_tool_call("c2", "finish", '{"summary": "ok"}')]
+                ),
+            ]
+        ),
+    )
+    recording = RecordingStore()
+    run_session = session.Session.begin("run-memory", recording, list(START))
+
+    agent.run_agent(run_session)
+
+    assert recording.notes == ["the project targets Python 3.13"]
 
 
 def test_the_transcript_prefix_stays_byte_stable_across_calls(

@@ -86,6 +86,15 @@ def test_memory_round_trips_and_dedupes() -> None:
     assert s.load_memory() == before
 
 
+def test_remember_strips_surrounding_whitespace() -> None:
+    """Memory stores the normalized note rather than its surrounding whitespace."""
+    s = store.Store()
+
+    s.remember("   tabs over spaces   ")
+
+    assert s.load_memory() == "- tabs over spaces"
+
+
 def test_memory_is_separated_by_project(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each project's notes live in their own file under memory/."""
     s = store.Store()

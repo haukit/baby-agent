@@ -102,7 +102,7 @@ def test_tools_are_advertised_under_namespaced_names() -> None:
         [Tool(name="lookup", description="Look up docs.", inputSchema=schema)]
     )
 
-    assert registry.tool_params() == [
+    assert registry.tool_schemas() == [
         {
             "type": "function",
             "function": {
@@ -125,7 +125,7 @@ def test_unrepresentable_tool_names_are_skipped(capsys: pytest.CaptureFixture) -
         ]
     )
 
-    assert registry.tool_params() == []
+    assert registry.tool_schemas() == []
     assert capsys.readouterr().out.count("skipping tool") == 2
 
 
@@ -138,7 +138,7 @@ def test_duplicate_tool_names_keep_the_first_registration() -> None:
         ]
     )
 
-    (param,) = registry.tool_params()
+    (param,) = registry.tool_schemas()
     assert param["function"].get("description") == "first"
 
 
@@ -160,7 +160,7 @@ class StubRegistry:
         self.error = error
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def tool_params(self) -> list[Any]:
+    def tool_schemas(self) -> list[Any]:
         """The one advertised docs tool."""
         return [
             {
@@ -202,7 +202,8 @@ def install_stub(monkeypatch: pytest.MonkeyPatch, stub: StubRegistry) -> StubReg
 def execute(name: str, arguments: str) -> str:
     """Execute one fake protocol call and return its model-facing result."""
     call = make_tool_call("c1", name, arguments)
-    return tools.execute_tool_call(call)[1]
+    functions_by_name = tools.tool_functions_by_name(store.Store())
+    return tools.execute_tool_call(call, functions_by_name)[1]
 
 
 def test_execute_tool_call_routes_namespaced_names_to_the_registry(
@@ -253,7 +254,9 @@ def test_mcp_results_are_wrapped_as_untrusted_data(
     install_stub(monkeypatch, StubRegistry())
     call = make_tool_call("c1", "mcp__docs__lookup", '{"q": "x"}')
 
-    _, framed = tools.execute_tool_call(call)
+    _, framed = tools.execute_tool_call(
+        call, tools.tool_functions_by_name(store.Store())
+    )
     assert "<<<UNTRUSTED_DATA>>>" in framed
     assert tools.unwrap_untrusted(framed) == "docs say hi"
 
@@ -335,9 +338,9 @@ def test_every_advertised_tool_is_dispatchable(
     monkeypatch.setattr(llm, "make_client", lambda: ScriptedClient([]))
 
     run = agent.Run(seed("mcp-dispatch"))
-    for param in run.tools:
+    for param in run.tool_schemas:
         name = param["function"]["name"]
-        assert name in tools.TOOL_FUNCTIONS or name == "finish" or stub.owns(name)
+        assert name in run.tool_functions_by_name or name == "finish" or stub.owns(name)
 
 
 # --- The real bridge against a real stdio server ---
@@ -359,7 +362,7 @@ def test_registry_end_to_end_against_a_real_stdio_server(
     registry = mcp.Registry()
     registry.connect([echo_server_config()])
     try:
-        names = [t["function"]["name"] for t in registry.tool_params()]
+        names = [t["function"]["name"] for t in registry.tool_schemas()]
         assert "mcp__echo__echo" in names
         assert registry.server_names() == ["echo"]
 
@@ -396,7 +399,7 @@ def test_connect_drops_a_server_that_fails_to_start(
         [mcp.ServerConfig(name="broken", command="/nonexistent-binary-xyz")]
     )
     try:
-        assert registry.tool_params() == []
+        assert registry.tool_schemas() == []
         assert registry.server_names() == []
     finally:
         registry.shutdown()
@@ -412,7 +415,7 @@ def test_connected_is_a_no_op_without_a_config_file(
 
     with mcp.connected():
         assert mcp.registry is None
-        assert mcp.tool_params() == []
+        assert mcp.tool_schemas() == []
 
 
 def test_connected_exits_on_a_malformed_config_file(

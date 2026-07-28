@@ -155,9 +155,9 @@ async def _run_server(server: _Server) -> None:
         server.ready.set()
 
 
-def _estimate_tokens(params: list[ChatCompletionFunctionToolParam]) -> int:
+def _estimate_tokens(schemas: list[ChatCompletionFunctionToolParam]) -> int:
     """Approximate recurring prompt cost of the advertised MCP schemas."""
-    return len(json.dumps(params, separators=(",", ":"))) // 4
+    return len(json.dumps(schemas, separators=(",", ":"))) // 4
 
 
 def _result_text(result: CallToolResult) -> str:
@@ -187,7 +187,7 @@ class Registry:
         self._runners: dict[str, concurrent.futures.Future[None]] = {}
 
         # Schemas sent to the LLM and routing back to (server, native tool name).
-        self._tool_params: list[ChatCompletionFunctionToolParam] = []
+        self._tool_schemas: list[ChatCompletionFunctionToolParam] = []
         self._owners: dict[str, tuple[_Server, str]] = {}
 
     def connect(self, configs: list[ServerConfig]) -> None:
@@ -233,11 +233,11 @@ class Registry:
                 self._stop_server(server)
                 del self._servers[name]
             else:
-                params = self._register_tools(server)
-                count = len(params)
+                schemas = self._register_tools(server)
+                count = len(schemas)
                 print(
                     f"[mcp: {name} connected, {count} tool{'s' if count != 1 else ''}, "
-                    f"~{_estimate_tokens(params)} tokens per call]"
+                    f"~{_estimate_tokens(schemas)} tokens per call]"
                 )
                 tracing.emit("mcp_server_connected", server=name, tools=count)
 
@@ -266,12 +266,12 @@ class Registry:
                 }
             )
 
-        self._tool_params.extend(registered)
+        self._tool_schemas.extend(registered)
         return registered
 
-    def tool_params(self) -> list[ChatCompletionFunctionToolParam]:
+    def tool_schemas(self) -> list[ChatCompletionFunctionToolParam]:
         """Return MCP schemas to append to baby-agent's builtin tools."""
-        return list(self._tool_params)
+        return list(self._tool_schemas)
 
     def server_names(self) -> list[str]:
         """Return names of servers that survived startup."""
@@ -363,9 +363,9 @@ class Registry:
 registry: Registry | None = None
 
 
-def tool_params() -> list[ChatCompletionFunctionToolParam]:
+def tool_schemas() -> list[ChatCompletionFunctionToolParam]:
     """Return active MCP schemas, or none when no Registry is bound."""
-    return registry.tool_params() if registry is not None else []
+    return registry.tool_schemas() if registry is not None else []
 
 
 def server_names() -> list[str]:

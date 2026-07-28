@@ -1,5 +1,6 @@
 """Tools: the path jail, file ops, the shell allowlist, dispatch, and parallelism."""
 
+import inspect
 import threading
 from typing import Any, cast
 
@@ -7,21 +8,23 @@ import pytest
 from helpers import make_tool_call
 
 from baby_agent import config, tools
+from baby_agent.store import Store
 
 
 def test_every_advertised_tool_is_dispatchable() -> None:
-    """Each schema in TOOLS resolves to a function with matching parameters."""
-    protocol_only = {"finish"}  # handled in the loop, not via TOOL_FUNCTIONS
-    for schema in tools.TOOLS:
+    """Each builtin schema resolves to a function with matching parameters."""
+    functions_by_name = tools.tool_functions_by_name(Store())
+    protocol_only = {"finish"}  # handled in the loop, not via this function map
+    for schema in tools.BUILTIN_TOOL_SCHEMAS:
         fn = cast(dict[str, Any], schema["function"])
         name = fn["name"]
         if name in protocol_only:
             continue
 
-        assert name in tools.TOOL_FUNCTIONS, f"{name} advertised but not dispatchable"
+        assert name in functions_by_name, f"{name} advertised but not dispatchable"
 
         params = set(fn["parameters"]["properties"])
-        accepted = set(tools.TOOL_FUNCTIONS[name].__code__.co_varnames)
+        accepted = set(inspect.signature(functions_by_name[name]).parameters)
 
         assert params <= accepted, f"{name} schema params {params} not all accepted"
 
@@ -133,51 +136,50 @@ def test_execute_tool_call_returns_errors_as_strings(
     name: str, arguments: str, fragment: str
 ) -> None:
     """Malformed calls become "Error: ..." results the model can self-correct on."""
-    _, result = tools.execute_tool_call(make_tool_call("c1", name, arguments))
+    _, result = tools.execute_tool_call(
+        make_tool_call("c1", name, arguments),
+        tools.tool_functions_by_name(Store()),
+    )
 
     assert result.startswith("Error:") and fragment in result
 
 
-def test_successful_error_prefixed_file_content_is_still_untrusted(
-    monkeypatch: Any,
-) -> None:
+def test_successful_error_prefixed_file_content_is_still_untrusted() -> None:
     """File data that resembles an error must not escape the untrusted-data frame."""
-    monkeypatch.setattr(
-        tools,
-        "TOOL_FUNCTIONS",
-        {"read_file": lambda path: "Error: this is successful file content"},
-    )
+    functions_by_name = {
+        "read_file": lambda path: "Error: this is successful file content"
+    }
 
     call = make_tool_call("c1", "read_file", '{"path": "message.txt"}')
-    _, result = tools.execute_tool_call(call)
+    _, result = tools.execute_tool_call(call, functions_by_name)
 
     assert tools._UNTRUSTED_OPEN in result
     assert tools.unwrap_untrusted(result) == "Error: this is successful file content"
 
 
-def test_internal_type_errors_are_not_reported_as_bad_model_arguments(
-    monkeypatch: Any,
-) -> None:
+def test_internal_type_errors_are_not_reported_as_bad_model_arguments() -> None:
     """A bug inside a correctly called tool must remain visible to the developer."""
 
     def broken() -> str:
         raise TypeError("implementation bug")
 
-    monkeypatch.setattr(tools, "TOOL_FUNCTIONS", {"broken": broken})
-
     with pytest.raises(TypeError, match="implementation bug"):
-        tools.execute_tool_call(make_tool_call("c1", "broken", "{}"))
+        tools.execute_tool_call(
+            make_tool_call("c1", "broken", "{}"), {"broken": broken}
+        )
 
 
-def test_execute_tool_calls_preserves_order(monkeypatch: Any) -> None:
+def test_execute_tool_calls_preserves_order() -> None:
     """Results come back aligned with the calls, regardless of finish order."""
-    monkeypatch.setattr(tools, "TOOL_FUNCTIONS", {"echo": lambda text: text})
+    functions_by_name = {"echo": lambda text: text}
     calls = [make_tool_call(f"c{i}", "echo", f'{{"text": "{i}"}}') for i in range(4)]
 
-    assert tools.execute_tool_calls(calls) == [(f"c{i}", str(i)) for i in range(4)]
+    assert tools.execute_tool_calls(calls, functions_by_name) == [
+        (f"c{i}", str(i)) for i in range(4)
+    ]
 
 
-def test_execute_tool_calls_run_concurrently(monkeypatch: Any) -> None:
+def test_execute_tool_calls_run_concurrently() -> None:
     """A barrier only clears if all four tools run at once (else it times out)."""
     barrier = threading.Barrier(4, timeout=5)
 
@@ -185,13 +187,11 @@ def test_execute_tool_calls_run_concurrently(monkeypatch: Any) -> None:
         barrier.wait()
         return text
 
-    monkeypatch.setattr(tools, "TOOL_FUNCTIONS", {"wait": wait})
-
     calls = [make_tool_call(f"c{i}", "wait", f'{{"text": "{i}"}}') for i in range(4)]
 
-    assert len(tools.execute_tool_calls(calls)) == 4  # no BrokenBarrierError
+    assert len(tools.execute_tool_calls(calls, {"wait": wait})) == 4
 
 
 def test_execute_tool_calls_handles_empty_batch() -> None:
     """A turn with no non-finish calls yields no results."""
-    assert tools.execute_tool_calls([]) == []
+    assert tools.execute_tool_calls([], {}) == []
