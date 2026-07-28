@@ -85,3 +85,10 @@ point of the sandbox, and its path names the project that the session is filed u
 
 More parameters (iteration cap, token budget, compaction threshold, timeouts, parallelism, pricing, MCP timeouts) can be
 found in `baby_agent/config.py`.
+
+## Known limitations
+
+- Tool calls returned in the same model response execute concurrently. The harness assumes the model will not return
+  conflicting calls in the same batch, e.g., multiple writes to the same file, a read that depends on an earlier write,
+  overlapping shell commands, etc. One possible solution is to run only explicitly read-only tools concurrently and
+  serialize every other batch in model order. 
