@@ -83,11 +83,11 @@ def show_log(session: Session, full: bool = False) -> None:
 
     Routine tool traffic is collapsed by default; full=True shows every stored
     position. Entry ids are shown so the user can choose a /fork target."""
-    leaf_id = session.leaf_id
+    active_leaf_id = session.active_leaf_id
 
     # Re-index the append-only entry log by parent so it can be walked as a tree.
     children: dict[str | None, list[Entry]] = {}
-    for entry in session.entries:
+    for entry in session.entry_log:
         if entry.kind == EntryKind.LEAF_MOVE:
             # Leaf-move entries only record pointer changes, so they are not positions.
             continue
@@ -95,7 +95,7 @@ def show_log(session: Session, full: bool = False) -> None:
 
     # Mark nodes with side questions so the compact view can flag them.
     tangent_parents = {
-        e.parent_entry_id for e in session.entries if e.kind == EntryKind.TANGENT
+        e.parent_entry_id for e in session.entry_log if e.kind == EntryKind.TANGENT
     }
 
     lines: list[str] = []
@@ -103,7 +103,7 @@ def show_log(session: Session, full: bool = False) -> None:
     def emit(entry: Entry, depth: int) -> None:
         """Emit one tree node with tangent and current-leaf markers."""
         asked = " †" if entry.entry_id in tangent_parents else ""
-        marker = "  <- leaf" if entry.entry_id == leaf_id else ""
+        marker = "  <- leaf" if entry.entry_id == active_leaf_id else ""
         lines.append(f"{'  ' * depth}{entry.entry_id} {_preview(entry)}{asked}{marker}")
 
     def emit_tangents(tangents: list[Entry], depth: int) -> None:
@@ -156,7 +156,7 @@ def show_log(session: Session, full: bool = False) -> None:
             collapsible = (
                 not full
                 and _is_loop_entry(entry)
-                and entry.entry_id != leaf_id
+                and entry.entry_id != active_leaf_id
                 and len(mains) <= 1
                 and not tangents
             )
@@ -187,10 +187,10 @@ def show_log(session: Session, full: bool = False) -> None:
 
 def show_tangents(session: Session) -> None:
     """Show every tangent beside the session position where it was asked."""
-    by_id = {e.entry_id: e for e in session.entries}
+    by_id = {e.entry_id: e for e in session.entry_log}
 
     groups: dict[str | None, list[Entry]] = {}
-    for entry in session.entries:
+    for entry in session.entry_log:
         if entry.kind == EntryKind.TANGENT:
             groups.setdefault(entry.parent_entry_id, []).append(entry)
 
@@ -223,8 +223,8 @@ def _run_turn(store: Store, session: Session | None, line: str) -> Session:
     first = session is None
     if session is None:
         session = context.seed_session(store, line)
-        tracing.record_to(session.store.trace_path(session.id))
-        print(f"[session {session.id}]")
+        tracing.record_to(session.store.trace_path(session.session_id))
+        print(f"[session {session.session_id}]")
     else:
         session.append_message({"role": "user", "content": line})
 
@@ -277,7 +277,7 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
         assert session is not None
         stats = session.stats()
         print(
-            f"[session {session.id}: ${stats.cost_usd:.4f}, "
+            f"[session {session.session_id}: ${stats.cost_usd:.4f}, "
             f"{stats.tokens_used} tokens, {stats.iterations} iterations]"
         )
     elif command == "/fork":
@@ -286,7 +286,7 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
             print("[usage: /fork ENTRY_ID; ids: /log]")
         else:
             try:
-                landed = session.move_to(parts[1])
+                landed = session.move_leaf_to(parts[1])
                 print(f"[leaf moved to {landed}]")
             except (LookupError, ValueError) as e:
                 print(f"[cannot fork: {e}]")
@@ -318,11 +318,11 @@ def _dispatch(store: Store, session: Session | None, line: str) -> bool:
 
 def repl(store: Store, session: Session | None) -> None:
     """Run prompts and slash commands until the user exits the interactive session."""
-    where = f"session {session.id}" if session is not None else "new session"
+    where = f"session {session.session_id}" if session is not None else "new session"
     print(f"baby-agent | {where} in {config.WORKDIR} | /help for commands")
 
     if session is not None:
-        tracing.record_to(session.store.trace_path(session.id))
+        tracing.record_to(session.store.trace_path(session.session_id))
 
     # Keep one MCP registry connected across all turns instead of reconnecting
     # and rediscovering server tools for every prompt.
@@ -344,4 +344,7 @@ def repl(store: Store, session: Session | None) -> None:
             session = _run_turn(store, session, line)
 
     if session is not None:
-        print(f"[session {session.id}; resume with: baby-agent --resume {session.id}]")
+        print(
+            f"[session {session.session_id}; resume with: "
+            f"baby-agent --resume {session.session_id}]"
+        )

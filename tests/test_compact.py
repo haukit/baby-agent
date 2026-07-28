@@ -11,7 +11,7 @@ from baby_agent.session import Session
 
 def build_session(session_id: str, rounds: int, tools_per_round: int = 1) -> Session:
     """Build a [system, task] session plus N rounds of answered tool calls."""
-    session = Session.begin(
+    session = Session.create(
         session_id,
         store.Store(),
         cast(
@@ -151,7 +151,7 @@ def test_compaction_usage_is_priced_with_the_summary_model(
 
     context.compact(session)
 
-    compaction = session.entries[-1]
+    compaction = session.entry_log[-1]
     assert compaction.model_usage is not None
     # gpt-5-nano input rate: 0.05 USD / 1M tokens
     assert compaction.model_usage["cost_usd"] == pytest.approx(0.05)

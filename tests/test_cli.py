@@ -183,12 +183,12 @@ def test_main_resumes_a_saved_session(
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "original task"},
     ]
-    session.Session.begin("run-x", saved, transcript)
+    session.Session.create("run-x", saved, transcript)
 
     invoke(monkeypatch, "--resume", "run-x", "-m", "carry on")
 
     (call,) = ran
-    assert call["session"].id == "run-x"
+    assert call["session"].session_id == "run-x"
     assert call["session"].messages()[:2] == transcript
 
 
@@ -211,7 +211,7 @@ def test_main_resume_without_message_opens_the_repl_in_that_session(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
     """--resume alone reopens the session interactively rather than running it."""
-    session.Session.begin(
+    session.Session.create(
         "run-x",
         store.Store(),
         [
@@ -226,7 +226,7 @@ def test_main_resume_without_message_opens_the_repl_in_that_session(
 
     invoke(monkeypatch, "--resume", "run-x")
 
-    assert len(opened) == 1 and opened[0].id == "run-x"
+    assert len(opened) == 1 and opened[0].session_id == "run-x"
     assert ran == []
 
 
@@ -234,7 +234,7 @@ def test_main_appends_a_redirect_when_resuming_with_a_message(
     monkeypatch: pytest.MonkeyPatch, cli_env: Path, ran: list[dict[str, Any]]
 ) -> None:
     """-m on a resume appends the new instruction to the reloaded transcript."""
-    session.Session.begin(
+    session.Session.create(
         "run-x",
         store.Store(),
         [
@@ -251,7 +251,7 @@ def test_main_appends_a_redirect_when_resuming_with_a_message(
 
 def forked_fixture_run(session_id: str) -> tuple[session.Session, str]:
     """Seed a session with two answered tool rounds; return it and the mid-point id."""
-    h = session.Session.begin(
+    h = session.Session.create(
         session_id,
         store.Store(),
         [
@@ -276,7 +276,7 @@ def forked_fixture_run(session_id: str) -> tuple[session.Session, str]:
         )
         h.append_message({"role": "tool", "tool_call_id": call_id, "content": "out"})
         if call_id == "c1":
-            mid_point = h.leaf_id
+            mid_point = h.active_leaf_id
 
     assert mid_point is not None
     return h, mid_point
@@ -320,7 +320,7 @@ def test_main_tangent_answers_and_exits_without_running_the_agent(
 ) -> None:
     """--tangent answers on the side: no agent run, leaf and context untouched."""
     seeded, _ = forked_fixture_run("run-x")
-    leaf_before = seeded.leaf_id
+    leaf_before = seeded.active_leaf_id
     client = ScriptedClient(
         [make_message(content="- X: a thing")], usage=make_usage(total=15)
     )
@@ -334,8 +334,8 @@ def test_main_tangent_answers_and_exits_without_running_the_agent(
     assert "[session cost:" in out
 
     reloaded = session.Session.load("run-x", store.Store())
-    assert reloaded.leaf_id == leaf_before
-    assert reloaded.entries[-1].payload["question"] == "what is X?"
+    assert reloaded.active_leaf_id == leaf_before
+    assert reloaded.entry_log[-1].payload["question"] == "what is X?"
     assert any(e["event"] == "tangent" for e in trace_events())
     # the event lands in the session's own trace file, not one named otherwise
     assert store.Store().trace_path("run-x").is_file()
@@ -355,8 +355,8 @@ def test_main_tangent_composes_with_a_fork_point(
 
     assert ran == []
     reloaded = session.Session.load("run-x", store.Store())
-    assert reloaded.entries[-1].parent_entry_id == mid_point
-    assert reloaded.leaf_id == mid_point
+    assert reloaded.entry_log[-1].parent_entry_id == mid_point
+    assert reloaded.active_leaf_id == mid_point
 
 
 def test_tangents_mode_prints_the_review_without_an_api_key(
@@ -397,7 +397,7 @@ def test_log_prints_the_history_tree_with_ids(
 ) -> None:
     """--log lists every entry with its id, marking the leaf."""
     h, mid_point = forked_fixture_run("run-x")
-    h.move_to(mid_point)
+    h.move_leaf_to(mid_point)
     h.append_message({"role": "user", "content": "branch B"})
 
     invoke(monkeypatch, "--log", "run-x")

@@ -120,7 +120,7 @@ def main() -> None:
 
         if args.at is not None:
             try:
-                landed = session.move_to(args.at)
+                landed = session.move_leaf_to(args.at)
             except (LookupError, ValueError) as e:
                 sys.exit(f"Cannot fork at {args.at!r}: {e}")
             if landed != args.at:
@@ -129,7 +129,7 @@ def main() -> None:
                 )
 
         if args.tangent is not None:
-            tracing.record_to(session.store.trace_path(session.id))
+            tracing.record_to(session.store.trace_path(session.session_id))
             answer = context.tangent(session, args.tangent.strip())
             print(f"\n{answer}")
             print(f"[session cost: ${session.stats().cost_usd:.4f}]")
@@ -143,13 +143,13 @@ def main() -> None:
 
     elif args.task is not None:
         session = context.seed_session(store, args.task)
-        session_id = session.id
+        session_id = session.session_id
 
     else:
         repl.repl(store, None)  # no task, no resume: interactive from scratch
         return
 
-    tracing.record_to(session.store.trace_path(session.id))
+    tracing.record_to(session.store.trace_path(session.session_id))
 
     # Servers connect after the recorder so their connect events are traced,
     # and before run_start so the emit can record which ones came up.

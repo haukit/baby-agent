@@ -23,7 +23,7 @@ START: list[Any] = [
 
 def seed(session_id: str) -> session.Session:
     """A fresh [system, task] session for one test run over the file store."""
-    return session.Session.begin(session_id, store.Store(), list(START))
+    return session.Session.create(session_id, store.Store(), list(START))
 
 
 def write_config(tmp_path: Path, servers: dict[str, Any]) -> Path:

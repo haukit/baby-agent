@@ -11,7 +11,7 @@ from baby_agent.session import EntryKind, Session
 
 def build_session(session_id: str = "run-t") -> Session:
     """A [system, task] session with one assistant reply to ask tangents about."""
-    session = Session.begin(
+    session = Session.create(
         session_id,
         store.Store(),
         cast(
@@ -45,16 +45,16 @@ def test_tangent_answers_without_entering_the_context(
     """The Q&A is persisted beside the branch; the context stays byte-identical."""
     install(monkeypatch, explainer())
     session = build_session()
-    leaf_before = session.leaf_id
+    leaf_before = session.active_leaf_id
     messages_before = list(session.messages())
 
     answer = context.tangent(session, "what is X?")
 
     assert answer == "- X: a thing"
-    assert session.leaf_id == leaf_before
+    assert session.active_leaf_id == leaf_before
     assert session.messages() == messages_before
 
-    entry = session.entries[-1]
+    entry = session.entry_log[-1]
     assert entry.kind == EntryKind.TANGENT
     assert entry.parent_entry_id == leaf_before
     assert entry.payload == {"question": "what is X?", "answer": "- X: a thing"}
@@ -70,9 +70,9 @@ def test_tangent_survives_a_reload(monkeypatch: pytest.MonkeyPatch) -> None:
 
     reloaded = Session.load("run-t", store.Store())
 
-    assert reloaded.leaf_id == session.leaf_id
+    assert reloaded.active_leaf_id == session.active_leaf_id
     assert reloaded.messages() == session.messages()
-    assert reloaded.entries[-1].payload["question"] == "what is X?"
+    assert reloaded.entry_log[-1].payload["question"] == "what is X?"
 
 
 def test_tangent_extends_the_branch_prefix_without_tools(
@@ -112,13 +112,13 @@ def test_a_failed_tangent_persists_nothing(monkeypatch: pytest.MonkeyPatch) -> N
 
     install(monkeypatch, ExplodingClient())
     session = build_session()
-    entries_before = len(session.entries)
+    entries_before = len(session.entry_log)
 
     with pytest.raises(RuntimeError, match="model unavailable"):
         context.tangent(session, "what is X?")
 
-    assert len(session.entries) == entries_before
-    assert len(Session.load("run-t", store.Store()).entries) == entries_before
+    assert len(session.entry_log) == entries_before
+    assert len(Session.load("run-t", store.Store()).entry_log) == entries_before
 
 
 def test_repeated_tangents_hang_off_the_same_entry(
@@ -126,14 +126,14 @@ def test_repeated_tangents_hang_off_the_same_entry(
 ) -> None:
     """Asking twice at the same position makes sibling tangents under one parent."""
     session = build_session()
-    parent = session.leaf_id
+    parent = session.active_leaf_id
 
     install(monkeypatch, explainer())
     context.tangent(session, "what is X?")
     install(monkeypatch, explainer("- Y: another"))
     context.tangent(session, "and Y?")
 
-    tangents = [e for e in session.entries if e.kind == EntryKind.TANGENT]
+    tangents = [e for e in session.entry_log if e.kind == EntryKind.TANGENT]
     assert [t.parent_entry_id for t in tangents] == [parent, parent]
 
 
@@ -143,7 +143,7 @@ def test_a_tangent_leaves_the_next_turn_on_the_main_line(
     """A message appended after a tangent continues the branch, not the tangent."""
     install(monkeypatch, explainer())
     session = build_session()
-    leaf_before = session.leaf_id
+    leaf_before = session.active_leaf_id
 
     context.tangent(session, "what is X?")
     follow_up = session.append_message(

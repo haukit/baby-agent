@@ -112,7 +112,7 @@ def test_slash_fork_moves_the_leaf_and_grows_a_sibling(
 
     def fork_command() -> str:
         """Fork at the finish reply, computed after the first run persisted."""
-        finish_reply = only_session(Store()).entries[2]
+        finish_reply = only_session(Store()).entry_log[2]
         return f"/fork {finish_reply.entry_id}"
 
     feed_input(monkeypatch, ["the task", fork_command, "try B instead"])
@@ -173,7 +173,7 @@ def test_resumed_session_is_reused_not_recreated(
 ) -> None:
     """repl() with a loaded session appends to it from the first prompt."""
     store = Store()
-    session = Session.begin(
+    session = Session.create(
         "sess-1",
         store,
         cast(
@@ -196,7 +196,7 @@ def test_resumed_session_is_reused_not_recreated(
 
 def seeded_tree() -> Session:
     """A session with a task, a three-call tool stretch, and a finish."""
-    session = Session.begin(
+    session = Session.create(
         "sess-log",
         Store(),
         cast(
@@ -237,7 +237,7 @@ def test_show_log_collapses_tool_stretches_by_default(
 
     out = capsys.readouterr().out
     assert "· 3 tool calls (read_file x2, run_shell)" in out
-    assert f"..{session.entries[-2].entry_id}" in out
+    assert f"..{session.entry_log[-2].entry_id}" in out
     assert "the task" in out and "all done" in out
     assert "assistant -> read_file" not in out
 
@@ -271,8 +271,8 @@ def test_show_log_nests_only_at_branch_points(
 ) -> None:
     """A linear session stays in one column; siblings indent under their fork."""
     session = seeded_tree()
-    fork_point = session.entries[-2].entry_id  # last tool reply of the stretch
-    session.move_to(fork_point)
+    fork_point = session.entry_log[-2].entry_id  # last tool reply of the stretch
+    session.move_leaf_to(fork_point)
     session.append_message(cast(Any, {"role": "user", "content": "branch B"}))
 
     repl.show_log(session, full=True)
@@ -387,7 +387,7 @@ def test_show_log_splits_a_stretch_at_a_tangent(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A tangent asked mid-stretch surfaces its entry instead of hiding it."""
-    session = Session.begin(
+    session = Session.create(
         "sess-mid",
         Store(),
         cast(
@@ -423,7 +423,7 @@ def test_show_tangents_groups_by_entry_with_full_answers(
 ) -> None:
     """/tangents lists every Q&A under the entry it annotates, answers unabridged."""
     session = seeded_tree()
-    parent = session.leaf_id
+    parent = session.active_leaf_id
     session.append_tangent("what is X?", "- X: a thing\n- also: more detail")
     session.append_tangent("and Y?", "- Y: another")
 

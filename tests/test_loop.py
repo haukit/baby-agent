@@ -22,7 +22,7 @@ START: list[ChatCompletionMessageParam] = [
 
 def seed(session_id: str) -> session.Session:
     """A fresh [system, task] session for one test run over the file store."""
-    return session.Session.begin(session_id, store.Store(), list(START))
+    return session.Session.create(session_id, store.Store(), list(START))
 
 
 def install(monkeypatch: pytest.MonkeyPatch, client: ScriptedClient) -> ScriptedClient:
@@ -329,7 +329,7 @@ def test_run_agent_persists_through_the_injected_store(
     )
     recording = RecordingStore()
 
-    agent.run_agent(session.Session.begin("run-store", recording, list(START)))
+    agent.run_agent(session.Session.create("run-store", recording, list(START)))
 
     assert recording.appends  # the run was persisted through the injected store
     assert set(recording.appends) == {"run-store"}
@@ -359,7 +359,7 @@ def test_remember_uses_the_run_session_store(
         ),
     )
     recording = RecordingStore()
-    run_session = session.Session.begin("run-memory", recording, list(START))
+    run_session = session.Session.create("run-memory", recording, list(START))
 
     agent.run_agent(run_session)
 
@@ -468,4 +468,4 @@ def test_wrap_up_persists_its_final_answer(monkeypatch: pytest.MonkeyPatch) -> N
 
     loaded = session.Session.load("run-wrap", store.Store())
     assert loaded.messages()[-1] == {"role": "assistant", "content": "partial progress"}
-    assert loaded.entries[-1].model_usage is not None  # the wrap-up call is costed
+    assert loaded.entry_log[-1].model_usage is not None  # wrap-up call is costed
