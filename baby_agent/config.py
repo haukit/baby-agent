@@ -43,20 +43,6 @@ MAX_TOOL_RESULT_CHARS = 8000
 # --- Tool execution ---
 
 MAX_PARALLEL_TOOLS = 8
-ALLOWED_COMMANDS = (
-    "ls",
-    "cat",
-    "head",
-    "tail",
-    "wc",
-    "grep",
-    "diff",
-    "echo",
-    "python3",
-    "uv",
-)
-APPROVAL_REQUIRED = ("python3", "uv")
-SHELL_OPERATORS = {";", "|", "&", "&&", "||", ">", ">>", "<", "<<", "2>&1"}
 
 # --- Sandbox ---
 # - "docker" runs every run_shell command in a disposable container: WORKDIR is

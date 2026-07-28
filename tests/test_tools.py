@@ -1,4 +1,4 @@
-"""Tools: the path jail, file ops, the shell allowlist, dispatch, and parallelism."""
+"""Builtin file tools, shell result formatting, dispatch, and parallelism."""
 
 import inspect
 import threading
@@ -27,28 +27,6 @@ def test_every_advertised_tool_is_dispatchable() -> None:
         accepted = set(inspect.signature(functions_by_name[name]).parameters)
 
         assert params <= accepted, f"{name} schema params {params} not all accepted"
-
-
-def test_resolve_path_accepts_paths_inside_the_workdir() -> None:
-    """A relative path resolves to a location under WORKDIR."""
-    assert tools.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
-
-
-@pytest.mark.parametrize("escape", ["../outside.txt", "/etc/passwd", "a/../../b"])
-def test_resolve_path_rejects_escapes(escape: str) -> None:
-    """Paths that resolve outside WORKDIR are refused."""
-    with pytest.raises(tools.ToolError, match="outside the working directory"):
-        tools.resolve_path(escape)
-
-
-def test_resolve_path_rejects_symlink_escape(tmp_path: Any, monkeypatch: Any) -> None:
-    """A symlink inside the jail that points outside it is still refused."""
-    monkeypatch.setattr(config, "WORKDIR", tmp_path)
-
-    (tmp_path / "link").symlink_to(tmp_path.parent)
-
-    with pytest.raises(tools.ToolError, match="outside the working directory"):
-        tools.resolve_path("link/secret.txt")
 
 
 def test_read_file_reports_a_missing_file(monkeypatch: Any, tmp_path: Any) -> None:
@@ -106,7 +84,7 @@ def test_run_shell_times_out(monkeypatch: Any, tmp_path: Any) -> None:
     """A command that runs too long is killed and reported, not left hanging."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
     monkeypatch.setattr(config, "COMMAND_TIMEOUT_SECONDS", 1)
-    monkeypatch.setattr(tools, "approve", lambda description: True)
+    monkeypatch.setattr(tools, "request_approval", lambda description: True)
 
     with pytest.raises(tools.ToolError, match="timed out"):
         tools.run_shell('python3 -c "import time; time.sleep(5)"')
@@ -117,7 +95,7 @@ def test_run_shell_gates_arbitrary_code_on_approval(
 ) -> None:
     """python3 needs approval; a denial comes back as a corrective error."""
     monkeypatch.setattr(config, "WORKDIR", tmp_path)
-    monkeypatch.setattr(tools, "approve", lambda description: False)
+    monkeypatch.setattr(tools, "request_approval", lambda description: False)
 
     with pytest.raises(tools.ToolError, match="declined"):
         tools.run_shell('python3 -c "print(1)"')

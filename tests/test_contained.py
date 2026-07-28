@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from baby_agent import config, tools
+from baby_agent import config, sandbox, tools
 from baby_agent.errors import ToolError
 
 
@@ -42,7 +42,9 @@ def test_commands_outside_the_allowlist_run() -> None:
 def test_no_approval_is_requested(monkeypatch: pytest.MonkeyPatch) -> None:
     """Approval gates arbitrary code on the host; should not trigger when contained."""
     monkeypatch.setattr(
-        tools, "approve", lambda _: pytest.fail("approval must not be requested")
+        tools,
+        "request_approval",
+        lambda _: pytest.fail("approval must not be requested"),
     )
 
     assert "exit code: 0" in tools.run_shell("python3 -c 'print(1)'")
@@ -84,7 +86,7 @@ def test_an_empty_command_is_refused() -> None:
 def test_the_docker_sandbox_is_not_nested(monkeypatch: pytest.MonkeyPatch) -> None:
     """Contained mode must never spawn a container, otherwise the task is not there."""
     monkeypatch.setattr(
-        tools.sandbox, "run", lambda _: pytest.fail("must not start a container")
+        sandbox, "_run_docker", lambda _: pytest.fail("must not start a container")
     )
 
     assert "exit code: 0" in tools.run_shell("echo hi")
@@ -94,20 +96,12 @@ def test_the_advertised_contract_matches_the_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stale description would make the model avoid syntax it is allowed to use."""
-    monkeypatch.setenv("AGENT_SANDBOX", "contained")
+    monkeypatch.setattr(config, "SANDBOX", "contained")
 
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from baby_agent import tools; print(tools._RUN_SHELL_DESCRIPTION)",
-        ],
-        capture_output=True,
-        text=True,
-    )
+    description = sandbox.shell_description()
 
-    assert "Full shell syntax" in proc.stdout
-    assert "Allowed commands" not in proc.stdout
+    assert "Full shell syntax" in description
+    assert "Allowed commands" not in description
 
 
 def test_an_unknown_sandbox_mode_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,7 +139,7 @@ def test_editing_a_file_outside_the_working_directory(tmp_path: Path) -> None:
 
 def test_relative_paths_still_resolve_inside_the_working_directory() -> None:
     """Relaxing the jail must not change where an ordinary relative path lands."""
-    assert tools.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
+    assert sandbox.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
 
 
 @pytest.mark.parametrize("mode", ["off", "docker"])
@@ -154,7 +148,7 @@ def test_other_modes_keep_the_jail(mode: str, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(config, "SANDBOX", mode)
 
     with pytest.raises(ToolError, match="outside the working directory"):
-        tools.resolve_path("/etc/passwd")
+        sandbox.resolve_path("/etc/passwd")
 
 
 @pytest.mark.parametrize("mode", ["off", "docker"])
@@ -166,4 +160,4 @@ def test_other_modes_keep_rejecting_symlink_escapes(
     (tmp_path / "link").symlink_to(tmp_path.parent)
 
     with pytest.raises(ToolError, match="outside the working directory"):
-        tools.resolve_path("link/secret.txt")
+        sandbox.resolve_path("link/secret.txt")

@@ -38,24 +38,24 @@ def test_ask_user_treats_a_blank_answer_as_no_answer(
     assert "No human is available" in tools.ask_user("which database?")
 
 
-def test_approve_auto_approves_when_the_env_flag_is_set(
+def test_request_approval_auto_approves_when_the_env_flag_is_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AGENT_AUTO_APPROVE=1 grants without prompting (for headless eval runs)."""
     monkeypatch.setenv("AGENT_AUTO_APPROVE", "1")
 
-    assert tools.approve("run_shell: python3 x.py") is True
+    assert tools.request_approval("run_shell: python3 x.py") is True
 
 
-def test_approve_grants_on_yes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_request_approval_grants_on_yes(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 'y' at the prompt grants the action."""
     monkeypatch.delenv("AGENT_AUTO_APPROVE", raising=False)
     monkeypatch.setattr(builtins, "input", lambda _prompt="": "y")
 
-    assert tools.approve("run_shell: python3 x.py") is True
+    assert tools.request_approval("run_shell: python3 x.py") is True
 
 
-def test_approve_fails_closed_without_a_terminal(
+def test_request_approval_fails_closed_without_a_terminal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No terminal to answer (EOF) denies rather than silently allowing."""
@@ -66,12 +66,14 @@ def test_approve_fails_closed_without_a_terminal(
 
     monkeypatch.setattr(builtins, "input", eof)
 
-    assert tools.approve("run_shell: python3 x.py") is False
+    assert tools.request_approval("run_shell: python3 x.py") is False
 
 
-def test_approve_denies_on_anything_but_yes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_request_approval_denies_on_anything_but_yes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Any answer other than 'y' is treated as a denial."""
     monkeypatch.delenv("AGENT_AUTO_APPROVE", raising=False)
     monkeypatch.setattr(builtins, "input", lambda _prompt="": "n")
 
-    assert tools.approve("run_shell: python3 x.py") is False
+    assert tools.request_approval("run_shell: python3 x.py") is False

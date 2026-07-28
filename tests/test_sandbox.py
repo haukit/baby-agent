@@ -28,8 +28,31 @@ needs_docker = pytest.mark.skipif(not HAVE_DOCKER, reason="docker daemon not ava
 
 
 def ok_result(stdout: str = "ok") -> CompletedProcess[str]:
-    """A successful completed process in the shape sandbox.run returns."""
+    """A successful completed process in the shape sandbox execution returns."""
     return CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+
+
+def test_resolve_path_accepts_paths_inside_the_workdir() -> None:
+    """A relative path resolves to a location under WORKDIR."""
+    assert sandbox.resolve_path("sub/file.txt") == config.WORKDIR / "sub/file.txt"
+
+
+@pytest.mark.parametrize("escape", ["../outside.txt", "/etc/passwd", "a/../../b"])
+def test_resolve_path_rejects_escapes(escape: str) -> None:
+    """Paths that resolve outside WORKDIR are refused."""
+    with pytest.raises(sandbox.ToolError, match="outside the working directory"):
+        sandbox.resolve_path(escape)
+
+
+def test_resolve_path_rejects_symlink_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A symlink inside the jail that points outside it is still refused."""
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
+    (tmp_path / "link").symlink_to(tmp_path.parent)
+
+    with pytest.raises(sandbox.ToolError, match="outside the working directory"):
+        sandbox.resolve_path("link/secret.txt")
 
 
 def test_docker_args_pin_down_the_containment_flags() -> None:
@@ -51,12 +74,12 @@ def test_sandboxed_run_shell_skips_allowlist_and_approval(
 ) -> None:
     """With the sandbox on, containment replaces the local gates entirely."""
     monkeypatch.setattr(config, "SANDBOX", "docker")
-    monkeypatch.setattr(sandbox, "run", lambda command: ok_result("piped"))
+    monkeypatch.setattr(sandbox, "_run_docker", lambda command: ok_result("piped"))
 
     def fail_if_asked(description: str) -> bool:
         raise AssertionError("approval must not be requested in sandbox mode")
 
-    monkeypatch.setattr(tools, "approve", fail_if_asked)
+    monkeypatch.setattr(tools, "request_approval", fail_if_asked)
 
     # Operators and non-allowlisted programs, rejected locally, pass through here.
     result = tools.run_shell("cat data.txt | sort | uniq -c && rm tmp.txt")
@@ -70,7 +93,7 @@ def test_sandboxed_run_shell_still_rejects_an_empty_command(
     """A blank command is refused before any container is started."""
     monkeypatch.setattr(config, "SANDBOX", "docker")
     monkeypatch.setattr(
-        sandbox, "run", lambda command: pytest.fail("must not reach docker")
+        sandbox, "_run_docker", lambda command: pytest.fail("must not reach docker")
     )
 
     with pytest.raises(tools.ToolError, match="Empty command"):
@@ -92,7 +115,7 @@ def test_timeout_kills_the_container_before_reporting(
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
 
     with pytest.raises(sandbox.ToolError, match="timed out"):
-        sandbox.run("sleep 999")
+        sandbox._run_docker("sleep 999")
 
     assert len(killed) == 1 and killed[0].startswith("baby-agent-")
 
@@ -108,7 +131,7 @@ def test_missing_docker_is_a_corrective_error(
     monkeypatch.setattr(sandbox.subprocess, "run", no_docker)
 
     with pytest.raises(sandbox.ToolError, match="not installed"):
-        sandbox.run("echo hi")
+        sandbox._run_docker("echo hi")
 
 
 def test_docker_daemon_failure_is_a_corrective_error(
@@ -121,7 +144,7 @@ def test_docker_daemon_failure_is_a_corrective_error(
     monkeypatch.setattr(sandbox.subprocess, "run", lambda *a, **k: broken)
 
     with pytest.raises(sandbox.ToolError, match="could not start"):
-        sandbox.run("echo hi")
+        sandbox._run_docker("echo hi")
 
 
 @pytest.fixture()

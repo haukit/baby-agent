@@ -276,9 +276,9 @@ def test_error_prefixed_mcp_content_is_still_untrusted(
 def test_a_gated_server_call_is_declined_without_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """require_approval routes through approve() and declines block the call."""
+    """require_approval routes through request_approval() and declines block the call."""
     stub = install_stub(monkeypatch, StubRegistry(require_approval=True))
-    monkeypatch.setattr(tools, "approve", lambda description: False)
+    monkeypatch.setattr(tools, "request_approval", lambda description: False)
 
     result = execute("mcp__docs__lookup", "{}")
     assert result.startswith("Error: the user declined")
