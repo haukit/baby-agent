@@ -15,6 +15,6 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(config, "WORKDIR", tmp_path)  # tool writes stay out of the repo
     monkeypatch.setattr(config, "SANDBOX", "off")  # host path unless a test opts in
     monkeypatch.setattr(tracing, "recorder", None)
-    monkeypatch.setattr(mcp, "registry", None)  # clear any process's MCP binding
+    monkeypatch.setattr(mcp, "active_registry", None)
 
     yield

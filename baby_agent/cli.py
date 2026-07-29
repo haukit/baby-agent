@@ -153,7 +153,7 @@ def main() -> None:
 
     # Servers connect after the recorder so their connect events are traced,
     # and before run_start so the emit can record which ones came up.
-    with mcp.connected():
+    with mcp.connect_configured_servers():
         tracing.emit(
             "run_start",
             task=str(session.messages()[1].get("content", ""))[:500],

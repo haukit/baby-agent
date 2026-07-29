@@ -16,7 +16,7 @@ class Run:
 
         self.client = llm.make_client()
         # The model sees schemas for both builtin and MCP tools. This function map
-        # covers builtins only; MCP calls are routed through mcp.registry.
+        # covers builtins only; MCP calls are routed through mcp.active_registry.
         self.tool_schemas = tools.BUILTIN_TOOL_SCHEMAS + mcp.tool_schemas()
         self.tool_functions_by_name = tools.tool_functions_by_name(session.store)
 

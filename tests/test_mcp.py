@@ -89,9 +89,9 @@ def test_load_parses_fields_and_defaults(tmp_path: Path) -> None:
 def registry_with_tools(tool_list: list[Tool]) -> mcp.Registry:
     """A registry advertising the given tools for one fake connected server."""
     registry = mcp.Registry()
-    server = mcp._Server(config=mcp.ServerConfig(name="docs", command="x"))
-    server.tools = tool_list
-    registry._register_tools(server)
+    server_state = mcp._ServerState(config=mcp.ServerConfig(name="docs", command="x"))
+    server_state.discovered_tools = tool_list
+    registry._register_tools(server_state)
     return registry
 
 
@@ -112,8 +112,8 @@ def test_tools_are_advertised_under_namespaced_names() -> None:
             },
         }
     ]
-    assert registry.owns("mcp__docs__lookup")
-    assert not registry.owns("lookup")
+    assert registry.has_tool("mcp__docs__lookup")
+    assert not registry.has_tool("lookup")
 
 
 def test_unrepresentable_tool_names_are_skipped(capsys: pytest.CaptureFixture) -> None:
@@ -177,15 +177,15 @@ class StubRegistry:
         """The one configured server."""
         return ["docs"]
 
-    def owns(self, name: str) -> bool:
-        """Only the advertised docs tool is ours."""
+    def has_tool(self, name: str) -> bool:
+        """Return whether this stub advertises the named tool."""
         return name == "mcp__docs__lookup"
 
-    def requires_approval(self, name: str) -> bool:
+    def tool_requires_approval(self, name: str) -> bool:
         """Gate calls when configured to."""
         return self.require_approval
 
-    def call(self, name: str, arguments: dict[str, Any]) -> str:
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         """Record the call and return the canned result or failure."""
         if self.error is not None:
             raise ToolError(self.error)
@@ -195,7 +195,7 @@ class StubRegistry:
 
 def install_stub(monkeypatch: pytest.MonkeyPatch, stub: StubRegistry) -> StubRegistry:
     """Bind the stub as the active registry for one test."""
-    monkeypatch.setattr(mcp, "registry", stub)
+    monkeypatch.setattr(mcp, "active_registry", stub)
     return stub
 
 
@@ -343,7 +343,11 @@ def test_every_advertised_tool_is_dispatchable(
     run = agent.Run(seed("mcp-dispatch"))
     for param in run.tool_schemas:
         name = param["function"]["name"]
-        assert name in run.tool_functions_by_name or name == "finish" or stub.owns(name)
+        assert (
+            name in run.tool_functions_by_name
+            or name == "finish"
+            or stub.has_tool(name)
+        )
 
 
 # --- The real bridge against a real stdio server ---
@@ -374,7 +378,7 @@ def test_registry_end_to_end_against_a_real_stdio_server(
             r"\[mcp: echo connected, \d+ tools, ~\d+ tokens per call]", connect_line
         )
 
-        assert registry.call("mcp__echo__echo", {"text": "hi"}) == "echo: hi"
+        assert registry.call_tool("mcp__echo__echo", {"text": "hi"}) == "echo: hi"
     finally:
         registry.shutdown()
 
@@ -386,9 +390,9 @@ def test_servers_get_a_minimal_environment(monkeypatch: pytest.MonkeyPatch) -> N
     registry.connect([echo_server_config(env={"EXTRA_FLAG": "yes"})])
     try:
         env_of = "mcp__echo__env_of"
-        assert registry.call(env_of, {"name": "OPENAI_API_KEY"}) == "unset"
-        assert registry.call(env_of, {"name": "EXTRA_FLAG"}) == "yes"
-        assert registry.call(env_of, {"name": "PATH"}) != "unset"
+        assert registry.call_tool(env_of, {"name": "OPENAI_API_KEY"}) == "unset"
+        assert registry.call_tool(env_of, {"name": "EXTRA_FLAG"}) == "yes"
+        assert registry.call_tool(env_of, {"name": "PATH"}) != "unset"
     finally:
         registry.shutdown()
 
@@ -410,18 +414,18 @@ def test_connect_drops_a_server_that_fails_to_start(
     assert "failed to start" in capsys.readouterr().out
 
 
-def test_connected_is_a_no_op_without_a_config_file(
+def test_connect_configured_servers_is_a_no_op_without_a_config_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """No .mcp.json means no registry and no bridge thread."""
     monkeypatch.setattr(config, "MCP_CONFIG_PATH", tmp_path / ".mcp.json")
 
-    with mcp.connected():
-        assert mcp.registry is None
+    with mcp.connect_configured_servers():
+        assert mcp.active_registry is None
         assert mcp.tool_schemas() == []
 
 
-def test_connected_exits_on_a_malformed_config_file(
+def test_connect_configured_servers_exits_on_a_malformed_config_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Config errors are user errors and stop the process with the reason."""
@@ -430,11 +434,11 @@ def test_connected_exits_on_a_malformed_config_file(
     monkeypatch.setattr(config, "MCP_CONFIG_PATH", path)
 
     with pytest.raises(SystemExit):
-        with mcp.connected():
+        with mcp.connect_configured_servers():
             pass
 
 
-def test_connected_binds_and_unbinds_the_registry(
+def test_connect_configured_servers_activates_registry_for_the_context(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The registry is active exactly for the duration of the context."""
@@ -444,8 +448,8 @@ def test_connected_binds_and_unbinds_the_registry(
     )
     monkeypatch.setattr(config, "MCP_CONFIG_PATH", path)
 
-    with mcp.connected():
-        assert mcp.registry is not None
+    with mcp.connect_configured_servers():
+        assert mcp.active_registry is not None
         assert mcp.server_names() == ["echo"]
 
-    assert mcp.registry is None
+    assert mcp.active_registry is None

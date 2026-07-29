@@ -261,15 +261,15 @@ def _invoke_tool(
     if not isinstance(args, dict):
         raise ToolError(f"bad arguments for {name}: expected a JSON object.")
 
-    if mcp.registry is not None and mcp.registry.owns(name):
-        if mcp.registry.requires_approval(name) and not request_approval(
+    if mcp.active_registry is not None and mcp.active_registry.has_tool(name):
+        if mcp.active_registry.tool_requires_approval(name) and not request_approval(
             f"{name}: {arguments[:200]}"
         ):
             raise ToolError(
                 "the user declined this tool call. "
                 "Ask for guidance or try a different approach."
             )
-        return mcp.registry.call(name, args)
+        return mcp.active_registry.call_tool(name, args)
 
     fn = functions_by_name.get(name)
     if fn is None:

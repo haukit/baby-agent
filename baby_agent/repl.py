@@ -326,7 +326,7 @@ def repl(store: Store, session: Session | None) -> None:
 
     # Keep one MCP registry connected across all turns instead of reconnecting
     # and rediscovering server tools for every prompt.
-    with mcp.connected():
+    with mcp.connect_configured_servers():
         while True:
             try:
                 line = input("\n> ").strip()
