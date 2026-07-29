@@ -173,7 +173,9 @@ class Session:
     @classmethod
     def load(cls, session_id: str, store: Store) -> "Session":
         """Replay a saved session's entry log; raises LookupError if there is none."""
-        entry_log = [Entry.from_record(raw) for raw in store.load_entries(session_id)]
+        entry_log = [
+            Entry.from_record(record) for record in store.load_entry_records(session_id)
+        ]
         return cls(session_id, store, entry_log)
 
     @property
@@ -356,6 +358,6 @@ class Session:
 
     def _persist_entry(self, entry: Entry) -> None:
         """Write one entry through the store and index it in memory."""
-        self.store.append_entry(self.session_id, entry.to_record())
+        self.store.append_entry_record(self.session_id, entry.to_record())
         self.entry_log.append(entry)
         self._entries_by_id[entry.entry_id] = entry

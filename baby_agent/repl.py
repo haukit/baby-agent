@@ -223,7 +223,7 @@ def _run_turn(store: Store, session: Session | None, line: str) -> Session:
     first = session is None
     if session is None:
         session = context.seed_session(store, line)
-        tracing.record_to(session.store.trace_path(session.session_id))
+        tracing.record_to(session.store.session_trace_path(session.session_id))
         print(f"[session {session.session_id}]")
     else:
         session.append_message({"role": "user", "content": line})
@@ -322,7 +322,7 @@ def repl(store: Store, session: Session | None) -> None:
     print(f"baby-agent | {where} in {config.WORKDIR} | /help for commands")
 
     if session is not None:
-        tracing.record_to(session.store.trace_path(session.session_id))
+        tracing.record_to(session.store.session_trace_path(session.session_id))
 
     # Keep one MCP registry connected across all turns instead of reconnecting
     # and rediscovering server tools for every prompt.

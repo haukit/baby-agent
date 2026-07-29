@@ -302,10 +302,10 @@ class RecordingStore(store.Store):
         self.appends: list[str] = []
         self.notes: list[str] = []
 
-    def append_entry(self, session_id: str, entry: dict[str, Any]) -> None:
+    def append_entry_record(self, session_id: str, record: dict[str, Any]) -> None:
         """Record the session id, then persist normally."""
         self.appends.append(session_id)
-        super().append_entry(session_id, entry)
+        super().append_entry_record(session_id, record)
 
     def remember(self, note: str) -> str:
         """Record a memory note without writing it to the filesystem."""

@@ -129,7 +129,7 @@ def main() -> None:
                 )
 
         if args.tangent is not None:
-            tracing.record_to(session.store.trace_path(session.session_id))
+            tracing.record_to(session.store.session_trace_path(session.session_id))
             answer = context.tangent(session, args.tangent.strip())
             print(f"\n{answer}")
             print(f"[session cost: ${session.stats().cost_usd:.4f}]")
@@ -149,7 +149,7 @@ def main() -> None:
         repl.repl(store, None)  # no task, no resume: interactive from scratch
         return
 
-    tracing.record_to(session.store.trace_path(session.session_id))
+    tracing.record_to(session.store.session_trace_path(session.session_id))
 
     # Servers connect after the recorder so their connect events are traced,
     # and before run_start so the emit can record which ones came up.
@@ -167,7 +167,7 @@ def main() -> None:
             mcp_servers=mcp.server_names(),
         )
 
-        print(f"[session {session_id}]; trace: {store.trace_path(session_id)}")
+        print(f"[session {session_id}]; trace: {store.session_trace_path(session_id)}")
 
         try:
             print(f"\n{agent.run_agent(session)}")

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from baby_agent import config, store
 
-SESSIONS_DIR = config.DATA_DIR / "sessions" / store.slug_of(str(Path.cwd()))
+SESSIONS_DIR = config.DATA_DIR / "sessions" / store.slugify_project(str(Path.cwd()))
 
 
 def resolve_trace(arg: str) -> Path:

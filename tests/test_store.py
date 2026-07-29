@@ -27,12 +27,12 @@ ENTRIES: list[dict[str, Any]] = [
 def seed_session(s: store.Store, session_id: str) -> None:
     """Register a session by appending its seed entries through the store."""
     for entry in ENTRIES:
-        s.append_entry(session_id, entry)
+        s.append_entry_record(session_id, entry)
 
 
 def write_trace(s: store.Store, session_id: str, events: list[dict[str, Any]]) -> None:
     """Write a trace file the way JsonlSink would, one event per line."""
-    path = s.trace_path(session_id)
+    path = s.session_trace_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(e) + "\n" for e in events))
 
@@ -42,13 +42,13 @@ def test_entries_round_trip_in_order() -> None:
     s = store.Store()
     seed_session(s, "run-1")
 
-    assert s.load_entries("run-1") == ENTRIES
+    assert s.load_entry_records("run-1") == ENTRIES
 
 
-def test_load_entries_raises_for_an_unknown_session() -> None:
+def test_load_entry_records_raises_for_an_unknown_session() -> None:
     """Loading a session that was never saved is a LookupError, not a silent empty."""
     with pytest.raises(LookupError):
-        store.Store().load_entries("nope")
+        store.Store().load_entry_records("nope")
 
 
 def test_sessions_live_under_the_project_slug() -> None:
@@ -56,7 +56,7 @@ def test_sessions_live_under_the_project_slug() -> None:
     s = store.Store()
     seed_session(s, "run-1")
 
-    slug_dir = config.DATA_DIR / "sessions" / store.slug_of(config.PROJECT)
+    slug_dir = config.DATA_DIR / "sessions" / store.slugify_project(config.PROJECT)
     assert (slug_dir / "run-1.entries.jsonl").is_file()
     assert not list(Path.cwd().glob(".agent-sessions"))  # nothing beside the project
 
@@ -67,11 +67,11 @@ def test_sessions_of_different_projects_stay_apart(
     """Two projects with the same session id never collide or leak."""
     s = store.Store()
     monkeypatch.setattr(config, "PROJECT", "/work/proj-a")
-    s.append_entry("run-1", ENTRIES[0])
+    s.append_entry_record("run-1", ENTRIES[0])
     monkeypatch.setattr(config, "PROJECT", "/work/proj-b")
 
     with pytest.raises(LookupError):  # proj-b has no run-1 of its own
-        s.load_entries("run-1")
+        s.load_entry_records("run-1")
 
 
 def test_memory_round_trips_and_dedupes() -> None:
@@ -115,19 +115,19 @@ def test_remember_rejects_an_empty_note() -> None:
         store.Store().remember("   ")
 
 
-def test_projects_list_each_slug_once() -> None:
-    """projects() returns each project's directory that has sessions, sorted."""
+def test_list_project_slugs_returns_each_slug_once() -> None:
+    """Project slugs with sessions are returned once, in sorted order."""
     s = store.Store()
     seed_session(s, "run-1")
 
-    assert s.projects() == [store.slug_of(config.PROJECT)]
+    assert s.list_project_slugs() == [store.slugify_project(config.PROJECT)]
 
 
-def test_list_sessions_folds_task_meta_and_outcome() -> None:
+def test_list_session_summaries_folds_task_meta_and_outcome() -> None:
     """The listing derives task, counters, creation time, and outcome from files."""
     s = store.Store()
     seed_session(s, "20260101-000001")
-    s.append_entry(
+    s.append_entry_record(
         "20260101-000001",
         {
             "entry_id": "e3",
@@ -142,18 +142,18 @@ def test_list_sessions_folds_task_meta_and_outcome() -> None:
     )
     seed_session(s, "20260101-000002")  # no run_end yet
 
-    sessions = s.list_sessions()
+    sessions = s.list_session_summaries()
 
     assert [x["session_id"] for x in sessions] == ["20260101-000002", "20260101-000001"]
     finished = sessions[1]
     assert finished["task"] == "the task"
     assert finished["outcome"] == "finished" and finished["cost_usd"] == 0.02
-    assert finished["tokens"] == 100 and finished["iterations"] == 1
+    assert finished["tokens_used"] == 100 and finished["iterations"] == 1
     assert finished["created_at"] == "2026-01-01T00:00:01"
     assert sessions[0]["outcome"] is None  # no run_end event to derive from
 
 
-def test_list_sessions_filters_by_project_and_date(
+def test_list_session_summaries_filters_by_project_and_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The slug and date filters narrow the listing."""
@@ -163,14 +163,16 @@ def test_list_sessions_filters_by_project_and_date(
     monkeypatch.setattr(config, "PROJECT", "/work/proj-b")
     seed_session(s, "20260102-000001")
 
-    only_b = s.list_sessions(project=store.slug_of("/work/proj-b"))
+    only_b = s.list_session_summaries(
+        project_slug=store.slugify_project("/work/proj-b")
+    )
     assert [x["session_id"] for x in only_b] == ["20260102-000001"]
 
-    jan_first = s.list_sessions(since="2026-01-01", until="2026-01-01")
+    jan_first = s.list_session_summaries(since="2026-01-01", until="2026-01-01")
     assert [x["session_id"] for x in jan_first] == ["20260101-000001"]
 
 
-def test_session_events_parses_the_trace() -> None:
+def test_load_trace_events_parses_the_trace() -> None:
     """Events come back oldest-first with their payload split out."""
     s = store.Store()
     write_trace(
@@ -182,7 +184,7 @@ def test_session_events_parses_the_trace() -> None:
         ],
     )
 
-    events = s.session_events(store.slug_of(config.PROJECT), "run-1")
+    events = s.load_trace_events(store.slugify_project(config.PROJECT), "run-1")
 
     assert [e["event"] for e in events] == ["run_start", "llm_call"]
     assert events[1]["data"]["cost_usd"] == 0.01

@@ -8,7 +8,8 @@ Layout under config.DATA_DIR:
 Writes and loads are scoped to the current project: a session can only be
 resumed from the workdir its tools are confined to.
 
-The read side (list_sessions, session_events) scans across projects for the dashboard."""
+The dashboard read side scans across projects without changing the current
+project used for writes."""
 
 import json
 from datetime import datetime
@@ -18,13 +19,15 @@ from typing import Any
 from baby_agent import config
 from baby_agent.errors import ToolError
 
+_ENTRY_LOG_SUFFIX = ".entries.jsonl"
 
-def slug_of(project: str) -> str:
+
+def slugify_project(project: str) -> str:
     """Flatten a project path into a single directory name."""
     return project.replace("/", "-")
 
 
-def _created_at(session_id: str) -> str | None:
+def _session_created_at(session_id: str) -> str | None:
     """Recover a session's creation time from its timestamp id."""
     try:
         return datetime.strptime(session_id, "%Y%m%d-%H%M%S").isoformat()
@@ -65,30 +68,41 @@ def prefix_stability(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 class Store:
     """Reads and writes the central data directory for the current project."""
 
-    def _sessions_dir(self, slug: str | None = None) -> Path:
+    def _project_sessions_dir(self, project_slug: str | None = None) -> Path:
         """One project's session directory."""
-        return config.DATA_DIR / "sessions" / (slug or slug_of(config.PROJECT))
+        return (
+            config.DATA_DIR
+            / "sessions"
+            / (project_slug or slugify_project(config.PROJECT))
+        )
 
     def memory_path(self) -> Path:
         """The current project's memory file."""
-        return config.DATA_DIR / "memory" / f"{slug_of(config.PROJECT)}.md"
+        return config.DATA_DIR / "memory" / f"{slugify_project(config.PROJECT)}.md"
 
-    def trace_path(self, session_id: str) -> Path:
+    def session_trace_path(self, session_id: str) -> Path:
         """Where a session's trace file lives, beside its entry log."""
-        return self._sessions_dir() / f"{session_id}.trace.jsonl"
+        return self._project_sessions_dir() / f"{session_id}.trace.jsonl"
 
-    def append_entry(self, session_id: str, entry: dict[str, Any]) -> None:
-        """Append one session entry to its log."""
-        directory = self._sessions_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        with (directory / f"{session_id}.entries.jsonl").open("a") as f:
-            f.write(json.dumps(entry) + "\n")
+    def _entry_log_path(self, session_id: str, project_slug: str | None = None) -> Path:
+        """The entry log for one session in the selected project."""
+        return (
+            self._project_sessions_dir(project_slug)
+            / f"{session_id}{_ENTRY_LOG_SUFFIX}"
+        )
 
-    def load_entries(self, session_id: str) -> list[dict[str, Any]]:
+    def append_entry_record(self, session_id: str, record: dict[str, Any]) -> None:
+        """Append one serialized entry record to a session's log."""
+        path = self._entry_log_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(json.dumps(record) + "\n")
+
+    def load_entry_records(self, session_id: str) -> list[dict[str, Any]]:
         """Load a session's raw entry records, raising LookupError if there is none.
 
         Replaying them into a live session tree is Session.load's job."""
-        path = self._sessions_dir() / f"{session_id}.entries.jsonl"
+        path = self._entry_log_path(session_id)
         if not path.is_file():
             raise LookupError(session_id)
 
@@ -123,16 +137,18 @@ class Store:
 
     # --- read side: folds over the files, for the dashboard ---
 
-    def projects(self) -> list[str]:
+    def list_project_slugs(self) -> list[str]:
         """Every project slug that has sessions, for the dashboard's filter."""
         root = config.DATA_DIR / "sessions"
         if not root.is_dir():
             return []
         return sorted(d.name for d in root.iterdir() if d.is_dir())
 
-    def session_events(self, slug: str, session_id: str) -> list[dict[str, Any]]:
+    def load_trace_events(
+        self, project_slug: str, session_id: str
+    ) -> list[dict[str, Any]]:
         """Every trace event of one session, oldest first, payloads split out."""
-        path = self._sessions_dir(slug) / f"{session_id}.trace.jsonl"
+        path = self._project_sessions_dir(project_slug) / f"{session_id}.trace.jsonl"
         if not path.is_file():
             return []
 
@@ -143,21 +159,24 @@ class Store:
             events.append({"ts": ts, "event": event, "data": record})
         return events
 
-    def list_sessions(
+    def list_session_summaries(
         self,
-        project: str | None = None,
+        project_slug: str | None = None,
         since: str | None = None,
         until: str | None = None,
     ) -> list[dict[str, Any]]:
         """Sessions newest-first with task, counters, and terminal outcome.
 
-        `project` is a slug from projects(); `since`/`until` are inclusive
-        YYYY-MM-DD dates compared against the id-derived creation time."""
-        sessions = []
-        for slug in [project] if project else self.projects():
-            for path in self._sessions_dir(slug).glob("*.entries.jsonl"):
-                session_id = path.name.removesuffix(".entries.jsonl")
-                created_at = _created_at(session_id)
+        `project_slug` is a value from list_project_slugs(); `since` and `until`
+        are inclusive YYYY-MM-DD dates compared against the ID-derived creation time."""
+        summaries = []
+        project_slugs = [project_slug] if project_slug else self.list_project_slugs()
+        for current_project_slug in project_slugs:
+            for path in self._project_sessions_dir(current_project_slug).glob(
+                f"*{_ENTRY_LOG_SUFFIX}"
+            ):
+                session_id = path.name.removesuffix(_ENTRY_LOG_SUFFIX)
+                created_at = _session_created_at(session_id)
                 day = (created_at or "")[:10]
                 if since and (not day or day < since):
                     continue
@@ -173,30 +192,42 @@ class Store:
                     ),
                     "",
                 )
-                ends = [
+                run_end_events = [
                     e
-                    for e in self.session_events(slug, session_id)
+                    for e in self.load_trace_events(current_project_slug, session_id)
                     if e["event"] == "run_end"
                 ]
-                usages = [e.get("model_usage") or {} for e in entries]
+                model_usages = [e.get("model_usage") or {} for e in entries]
 
-                sessions.append(
+                summaries.append(
                     {
                         "session_id": session_id,
-                        "project": slug,
+                        "project_slug": current_project_slug,
                         "task": task,
                         "created_at": created_at,
                         "cost_usd": round(
-                            sum(float(u.get("cost_usd", 0.0)) for u in usages), 6
+                            sum(
+                                float(usage.get("cost_usd", 0.0))
+                                for usage in model_usages
+                            ),
+                            6,
                         ),
-                        "tokens": sum(int(u.get("total_tokens", 0)) for u in usages),
+                        "tokens_used": sum(
+                            int(usage.get("total_tokens", 0)) for usage in model_usages
+                        ),
                         "iterations": sum(
                             1
                             for e in entries
                             if e["kind"] == "message" and e.get("model_usage")
                         ),
-                        "outcome": ends[-1]["data"].get("outcome") if ends else None,
+                        "outcome": (
+                            run_end_events[-1]["data"].get("outcome")
+                            if run_end_events
+                            else None
+                        ),
                     }
                 )
 
-        return sorted(sessions, key=lambda s: s["session_id"], reverse=True)
+        return sorted(
+            summaries, key=lambda summary: summary["session_id"], reverse=True
+        )

@@ -16,7 +16,7 @@ from baby_agent import store
 
 
 def open_store() -> store.Store:
-    """The store over the central data directory.."""
+    """The store over the central data directory."""
     return store.Store()
 
 
@@ -27,22 +27,22 @@ def sidebar_filters(
     with st.sidebar:
         st.header("Filters")
 
-        choices = ["All projects", *active_store.projects()]
+        choices = ["All projects", *active_store.list_project_slugs()]
         picked = st.selectbox("Project", choices)
-        project = None if picked == "All projects" else picked
+        project_slug = None if picked == "All projects" else picked
 
         today = date.today()
         span = st.date_input("Created between", [today - timedelta(days=30), today])
 
     if isinstance(span, tuple) and len(span) == 2:
-        return project, str(span[0]), str(span[1])
-    return project, None, None
+        return project_slug, str(span[0]), str(span[1])
+    return project_slug, None, None
 
 
 def overview(sessions: list[dict[str, Any]]) -> None:
     """Metric tiles, a cost-over-time chart, and the sessions table."""
     total_cost = sum(float(s["cost_usd"] or 0) for s in sessions)
-    total_tokens = sum(int(s["tokens"] or 0) for s in sessions)
+    total_tokens = sum(int(s["tokens_used"] or 0) for s in sessions)
 
     cols = st.columns(3)
     cols[0].metric("Sessions", len(sessions))
@@ -65,11 +65,11 @@ def overview(sessions: list[dict[str, Any]]) -> None:
             [
                 "session_id",
                 "created_at",
-                "project",
+                "project_slug",
                 "task",
                 "outcome",
                 "cost_usd",
-                "tokens",
+                "tokens_used",
                 "iterations",
             ]
         ],
@@ -86,7 +86,7 @@ def session_detail(active_store: store.Store, sessions: list[dict[str, Any]]) ->
 
     session_id = st.selectbox("Inspect a session", [s["session_id"] for s in sessions])
     picked = next(s for s in sessions if s["session_id"] == session_id)
-    events = active_store.session_events(picked["project"], str(session_id))
+    events = active_store.load_trace_events(picked["project_slug"], str(session_id))
     st.caption(f"{len(events)} events")
     st.dataframe(
         pd.DataFrame(
@@ -103,8 +103,10 @@ def main() -> None:
     st.title("baby-agent")
 
     active_store = open_store()
-    project, since, until = sidebar_filters(active_store)
-    sessions = active_store.list_sessions(project=project, since=since, until=until)
+    project_slug, since, until = sidebar_filters(active_store)
+    sessions = active_store.list_session_summaries(
+        project_slug=project_slug, since=since, until=until
+    )
 
     overview(sessions)
     session_detail(active_store, sessions)
