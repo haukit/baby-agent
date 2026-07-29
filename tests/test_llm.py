@@ -110,31 +110,34 @@ def test_cost_prices_uncached_and_cached_input_separately() -> None:
     """Cached prompt tokens are billed at the lower rate; the split is the saving."""
     # gpt-5-nano rates: input 0.05, cached 0.005, output 0.40 (USD / 1M tokens)
     usage = make_usage(prompt=1_000_000, completion=1_000_000, cached=0)
-    assert llm.cost_of(usage, "gpt-5-nano") == pytest.approx(0.05 + 0.40)
+    assert llm._estimate_cost_usd(usage, "gpt-5-nano") == pytest.approx(0.05 + 0.40)
 
     half_cached = make_usage(prompt=1_000_000, completion=0, cached=500_000)
-    assert llm.cost_of(half_cached, "gpt-5-nano") == pytest.approx(
+    assert llm._estimate_cost_usd(half_cached, "gpt-5-nano") == pytest.approx(
         0.5 * 0.05 + 0.5 * 0.005
     )
 
 
 def test_cost_is_zero_when_it_cannot_be_computed() -> None:
     """An unknown model or missing usage costs nothing rather than crashing."""
-    assert llm.cost_of(make_usage(prompt=1000), "made-up-model") == 0.0
-    assert llm.cost_of(None, "gpt-5-nano") == 0.0
+    assert llm._estimate_cost_usd(make_usage(prompt=1000), "made-up-model") == 0.0
+    assert llm._estimate_cost_usd(None, "gpt-5-nano") == 0.0
 
 
 def test_cached_tokens_defaults_to_zero_when_absent() -> None:
     """Usage without a cached-tokens detail reads as zero cached."""
-    assert llm.cached_tokens_of(SimpleNamespace(prompt_tokens_details=None)) == 0
+    assert llm._cached_prompt_tokens(SimpleNamespace(prompt_tokens_details=None)) == 0
 
 
-def test_to_assistant_param_carries_tool_calls_and_tolerates_null_content() -> None:
+def test_response_message_to_param_carries_calls_and_tolerates_null_content() -> None:
     """A tool-calling assistant message becomes a request dict with its calls."""
     message = make_message(
         content=None, tool_calls=[make_tool_call("c1", "read_file", '{"path": "a"}')]
     )
-    param = cast(dict[str, Any], llm.to_assistant_param(message))  # type: ignore[arg-type]
+    param = cast(
+        dict[str, Any],
+        llm.response_message_to_param(message),  # type: ignore[arg-type]
+    )
 
     assert param["role"] == "assistant"
     assert "content" not in param  # null content is dropped, not sent as None
@@ -142,38 +145,44 @@ def test_to_assistant_param_carries_tool_calls_and_tolerates_null_content() -> N
     assert param["tool_calls"][0]["function"]["name"] == "read_file"
 
 
-def test_to_assistant_param_keeps_plain_text() -> None:
+def test_response_message_to_param_keeps_plain_text() -> None:
     """A plain assistant reply keeps its content and carries no tool calls."""
     message = make_message(content="hello")
-    param = cast(dict[str, Any], llm.to_assistant_param(message))  # type: ignore[arg-type]
+    param = cast(
+        dict[str, Any],
+        llm.response_message_to_param(message),  # type: ignore[arg-type]
+    )
     assert param["content"] == "hello"
     assert "tool_calls" not in param
 
 
-def test_prefix_shas_are_cumulative_over_the_transcript() -> None:
+def test_message_prefix_digests_are_cumulative_over_the_transcript() -> None:
     """Each digest covers the transcript up to and including that message."""
-    messages = [
+    messages: list[Any] = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
         {"role": "assistant", "content": "reply"},
     ]
 
-    digests = llm.prefix_shas(messages)  # type: ignore[arg-type]
+    digests = llm._message_prefix_digests(messages)
 
     assert len(digests) == 3
     # Appending cannot disturb the digests already computed for earlier messages.
-    assert llm.prefix_shas(messages[:2])[:2] == digests[:2]  # type: ignore[arg-type]
+    assert llm._message_prefix_digests(messages[:2])[:2] == digests[:2]
 
 
 def test_changing_an_early_message_changes_every_later_digest() -> None:
     """A mutated prefix is detectable, which is the point of emitting these."""
-    original = [
+    original: list[Any] = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
     ]
-    tampered = [
+    tampered: list[Any] = [
         {"role": "system", "content": "sys EDITED"},
         {"role": "user", "content": "task"},
     ]
 
-    assert llm.prefix_shas(original)[-1] != llm.prefix_shas(tampered)[-1]  # type: ignore[arg-type]
+    assert (
+        llm._message_prefix_digests(original)[-1]
+        != llm._message_prefix_digests(tampered)[-1]
+    )

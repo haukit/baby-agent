@@ -24,7 +24,9 @@ def make_client() -> OpenAI:
     return OpenAI(max_retries=0)
 
 
-def prefix_shas(messages: list[ChatCompletionMessageParam]) -> list[str]:
+def _message_prefix_digests(
+    messages: list[ChatCompletionMessageParam],
+) -> list[str]:
     """Cumulative digest of the transcript after each message.
 
     Element i covers messages[0:i+1], so one call's transcript is byte-identical
@@ -41,7 +43,7 @@ def prefix_shas(messages: list[ChatCompletionMessageParam]) -> list[str]:
     return digests
 
 
-def tool_shas(tools: Any) -> str | None:
+def _tool_schema_digest(tools: Any) -> str | None:
     """Digest of a call's tool list; a change would explain a broken cache prefix."""
     if tools is None:
         return None
@@ -49,7 +51,7 @@ def tool_shas(tools: Any) -> str | None:
     return hashlib.sha256(encoded).hexdigest()[:12]
 
 
-def to_assistant_param(
+def response_message_to_param(
     message: ChatCompletionMessage,
 ) -> ChatCompletionAssistantMessageParam:
     """Convert a response message to a plain request dict for the transcript."""
@@ -72,20 +74,20 @@ def to_assistant_param(
     return param
 
 
-def cached_tokens_of(usage: Any) -> int:
+def _cached_prompt_tokens(usage: Any) -> int:
     """Return the prompt tokens served from cache, 0 if known."""
     details = getattr(usage, "prompt_tokens_details", None)
     return getattr(details, "cached_tokens", 0) or 0
 
 
-def cost_of(usage: Any, model: str) -> float:
+def _estimate_cost_usd(usage: Any, model: str) -> float:
     """Estimate USD cost of one call, pricing cached input at its lower rate."""
     rates = config.PRICING.get(model)
     if rates is None or usage is None:
         return 0.0
 
     input_rate, cached_rate, output_rate = rates
-    cached = cached_tokens_of(usage)
+    cached = _cached_prompt_tokens(usage)
     uncached = usage.prompt_tokens - cached
 
     return (
@@ -95,7 +97,7 @@ def cost_of(usage: Any, model: str) -> float:
     ) / 1000000
 
 
-def usage_of(usage: Any, model: str) -> dict[str, Any] | None:
+def model_usage_record(usage: Any, model: str) -> dict[str, Any] | None:
     """Flatten one call's usage into the dict an entry carries, None if unknown."""
     if usage is None:
         return None
@@ -103,7 +105,7 @@ def usage_of(usage: Any, model: str) -> dict[str, Any] | None:
         "prompt_tokens": usage.prompt_tokens,
         "completion_tokens": usage.completion_tokens,
         "total_tokens": usage.total_tokens,
-        "cost_usd": round(cost_of(usage, model), 6),
+        "cost_usd": round(_estimate_cost_usd(usage, model), 6),
     }
 
 
@@ -113,7 +115,7 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
     for attempt in range(config.MAX_API_RETRIES):
         start = time.monotonic()
         try:
-            resp = client.chat.completions.create(**kwargs)
+            response = client.chat.completions.create(**kwargs)
         except (APIConnectionError, RateLimitError, InternalServerError) as e:
             last_error = e
             delay = min(2**attempt + random.random(), 30)
@@ -129,22 +131,22 @@ def create_completion(client: OpenAI, **kwargs: Any) -> ChatCompletion:
             time.sleep(delay)
             continue
 
-        usage = resp.usage
-        cost = cost_of(usage, kwargs.get("model", ""))
+        usage = response.usage
+        cost_usd = _estimate_cost_usd(usage, kwargs.get("model", ""))
         tracing.emit(
             "llm_call",
             model=kwargs.get("model"),
             latency_ms=int((time.monotonic() - start) * 1000),
             input_messages=len(kwargs.get("messages", [])),
             prompt_tokens=usage.prompt_tokens if usage else None,
-            cached_tokens=cached_tokens_of(usage) if usage else None,
+            cached_tokens=_cached_prompt_tokens(usage) if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,
-            cost_usd=round(cost, 6),
-            finish_reason=resp.choices[0].finish_reason,
-            prefix_shas=prefix_shas(kwargs.get("messages", [])),
-            tool_shas=tool_shas(kwargs.get("tools", [])),
+            cost_usd=round(cost_usd, 6),
+            finish_reason=response.choices[0].finish_reason,
+            message_prefix_digests=_message_prefix_digests(kwargs.get("messages", [])),
+            tool_schema_digest=_tool_schema_digest(kwargs.get("tools", [])),
         )
-        return resp
+        return response
 
     raise RuntimeError(
         f"API still failing after {config.MAX_API_RETRIES} retries"

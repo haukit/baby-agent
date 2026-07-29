@@ -411,12 +411,12 @@ def test_the_transcript_prefix_stays_byte_stable_across_calls(
 
     previous: list[str] = []
     for index, call in enumerate(calls, start=1):
-        shas = cast(list[str], call["prefix_shas"])
-        assert shas[: len(previous)] == previous, (
+        prefix_digests = cast(list[str], call["message_prefix_digests"])
+        assert prefix_digests[: len(previous)] == previous, (
             f"call {index} changed the transcript prefix, which would void prompt caching"
         )
-        assert len(shas) > len(previous)  # and the transcript only ever grew
-        previous = shas
+        assert len(prefix_digests) > len(previous)
+        previous = prefix_digests
 
 
 def test_a_run_records_usage_on_its_replies(monkeypatch: pytest.MonkeyPatch) -> None:

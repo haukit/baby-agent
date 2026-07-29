@@ -40,29 +40,29 @@ class Run:
         """Make one model call, record cost, append the reply, and return it."""
         self.iterations += 1
 
-        resp = llm.create_completion(
+        response = llm.create_completion(
             self.client,
             model=config.MODEL,
             messages=self.messages,
             tools=self.tool_schemas,
             tool_choice=config.FINISH_TOOL_CHOICE if self.forcing_finish else "auto",
         )
-        self._last_usage = resp.usage
+        self._last_usage = response.usage
 
-        message = resp.choices[0].message
-        self._record(message, resp.usage)
+        message = response.choices[0].message
+        self._record(message, response.usage)
 
         return message
 
     def _record(self, message: ChatCompletionMessage, usage: Any) -> None:
         """Append the reply with its usage, and meter it against this run."""
-        entry_usage = llm.usage_of(usage, config.MODEL)
+        entry_usage = llm.model_usage_record(usage, config.MODEL)
         if entry_usage is not None:
             self.tokens_used += entry_usage["total_tokens"]
             self.cost_usd += entry_usage["cost_usd"]
 
         self.session.append_message(
-            llm.to_assistant_param(message), model_usage=entry_usage
+            llm.response_message_to_param(message), model_usage=entry_usage
         )
 
     def handle_free_text(self, message: ChatCompletionMessage) -> str | None:
@@ -135,7 +135,7 @@ class Run:
             }
         )
 
-        resp = llm.create_completion(
+        response = llm.create_completion(
             self.client,
             model=config.MODEL,
             messages=self.messages,
@@ -145,8 +145,8 @@ class Run:
 
         # Persist the final answer like any other reply: the log stays complete
         # and the call's cost is counted in the session's stats.
-        message = resp.choices[0].message
-        self._record(message, resp.usage)
+        message = response.choices[0].message
+        self._record(message, response.usage)
 
         return message.content or ""
 

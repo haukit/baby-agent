@@ -69,7 +69,7 @@ def compact(session: Session) -> None:
     if not dropped:
         return None
 
-    resp = llm.create_completion(
+    response = llm.create_completion(
         llm.make_client(),
         model=config.SUMMARY_MODEL,
         messages=[
@@ -77,11 +77,11 @@ def compact(session: Session) -> None:
             {"role": "user", "content": json.dumps(dropped)},
         ],
     )
-    summary = resp.choices[0].message.content or ""
+    summary = response.choices[0].message.content or ""
     session.append_compaction(
         summary,
         first_retained_entry_id=built[tail_start][0].entry_id,
-        model_usage=llm.usage_of(resp.usage, config.SUMMARY_MODEL),
+        model_usage=llm.model_usage_record(response.usage, config.SUMMARY_MODEL),
     )
     tracing.emit(
         "compaction",
@@ -104,12 +104,14 @@ def tangent(session: Session, question: str) -> str:
         {"role": "user", "content": prompt},
     ]
 
-    resp = llm.create_completion(
+    response = llm.create_completion(
         llm.make_client(), model=config.MODEL, messages=messages
     )
-    answer = resp.choices[0].message.content or ""
+    answer = response.choices[0].message.content or ""
     session.append_tangent(
-        question, answer, model_usage=llm.usage_of(resp.usage, config.MODEL)
+        question,
+        answer,
+        model_usage=llm.model_usage_record(response.usage, config.MODEL),
     )
     tracing.emit("tangent", question=question[:500], parent_id=session.active_leaf_id)
 
