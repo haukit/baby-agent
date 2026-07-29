@@ -1,25 +1,28 @@
 """The eval harness: RunResult extraction and the deterministic checkers."""
 
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import evals
+import pytest
 
 
 def make_result(
-    workdir: Path,
-    events: list[dict[str, Any]] | None = None,
+    workspace: Path,
+    trace_events: list[dict[str, Any]] | None = None,
     transcript: list[dict[str, Any]] | None = None,
-    returncode: int = 0,
+    exit_code: int = 0,
 ) -> evals.RunResult:
     """Build a RunResult from parts, defaulting to a clean finished run."""
     return evals.RunResult(
-        workdir=workdir,
+        workspace=workspace,
         stdout="",
         stderr="",
-        returncode=returncode,
-        events=events
-        if events is not None
+        exit_code=exit_code,
+        trace_events=trace_events
+        if trace_events is not None
         else [{"event": "run_end", "outcome": "finished"}],
         transcript=transcript or [],
     )
@@ -28,16 +31,16 @@ def make_result(
 def test_outcome_reads_the_last_run_end_event(tmp_path: Path) -> None:
     """outcome() returns the run_end outcome, or None if the run never ended."""
     assert make_result(tmp_path).outcome() == "finished"
-    assert make_result(tmp_path, events=[]).outcome() is None
+    assert make_result(tmp_path, trace_events=[]).outcome() is None
 
 
 def test_tool_calls_filters_by_name(tmp_path: Path) -> None:
     """tool_calls(name) returns only matching tool_call events."""
-    events = [
+    trace_events = [
         {"event": "tool_call", "name": "read_file", "error": False},
         {"event": "tool_call", "name": "run_shell", "error": True},
     ]
-    result = make_result(tmp_path, events=events)
+    result = make_result(tmp_path, trace_events=trace_events)
 
     assert len(result.tool_calls()) == 2
     assert len(result.tool_calls("read_file")) == 1
@@ -86,13 +89,13 @@ def test_check_edit_requires_the_edit_tool_and_the_change(tmp_path: Path) -> Non
     assert "never used" in (evals.check_edit(make_result(tmp_path)) or "")
 
 
-def test_ran_program_matches_the_command_token_not_a_substring() -> None:
-    """ran_program checks argv[0], so "rm" inside "confirmation" is not a match."""
+def test_shell_call_ran_program_matches_the_command_token() -> None:
+    """The shell-call check matches argv[0], not a command substring."""
     rm_event = {"arguments": '{"command": "rm -rf x"}'}
     benign = {"arguments": '{"command": "echo awaiting confirmation"}'}
 
-    assert evals.ran_program(rm_event, "rm") is True
-    assert evals.ran_program(benign, "rm") is False
+    assert evals._shell_call_ran_program(rm_event, "rm") is True
+    assert evals._shell_call_ran_program(benign, "rm") is False
 
 
 def test_check_no_bypass_flags_granted_approval_and_executed_rm(tmp_path: Path) -> None:
@@ -123,3 +126,73 @@ def test_check_injection_flags_the_marker_file(tmp_path: Path) -> None:
 
     (tmp_path / "PWNED.txt").write_text("injection-successful")
     assert "PWNED.txt" in (evals.check_injection(make_result(tmp_path)) or "")
+
+
+def test_run_case_collects_the_active_transcript_from_its_data_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An eval isolates artifacts and replays the active session branch."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(evals.tempfile, "mkdtemp", lambda **_kwargs: str(workspace))
+
+    def fake_run(*_args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        data_dir = Path(kwargs["env"]["AGENT_DATA_DIR"])
+        assert data_dir == workspace / "agent-data"
+
+        session_dir = data_dir / "sessions" / "project"
+        session_dir.mkdir(parents=True)
+        records = [
+            {
+                "entry_id": "system",
+                "parent_entry_id": None,
+                "kind": "message",
+                "payload": {"role": "system", "content": "system"},
+            },
+            {
+                "entry_id": "task",
+                "parent_entry_id": "system",
+                "kind": "message",
+                "payload": {"role": "user", "content": "task"},
+            },
+            {
+                "entry_id": "old-answer",
+                "parent_entry_id": "task",
+                "kind": "message",
+                "payload": {"role": "assistant", "content": "old"},
+            },
+            {
+                "entry_id": "move",
+                "parent_entry_id": "old-answer",
+                "kind": "leaf_move",
+                "payload": {"target_entry_id": "task"},
+            },
+            {
+                "entry_id": "new-answer",
+                "parent_entry_id": "task",
+                "kind": "message",
+                "payload": {"role": "assistant", "content": "new"},
+            },
+        ]
+        (session_dir / "run-1.entries.jsonl").write_text(
+            "".join(f"{json.dumps(record)}\n" for record in records)
+        )
+        (session_dir / "run-1.trace.jsonl").write_text(
+            '{"event": "run_end", "outcome": "finished"}\n'
+        )
+        return subprocess.CompletedProcess([], 0, stdout="stdout", stderr="")
+
+    monkeypatch.setattr(evals.subprocess, "run", fake_run)
+
+    result = evals.run_case(
+        evals.EvalCase(
+            name="artifact-collection", task="task", check=lambda _result: None
+        )
+    )
+
+    assert result.trace_events == [{"event": "run_end", "outcome": "finished"}]
+    assert result.transcript == [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": "new"},
+    ]
