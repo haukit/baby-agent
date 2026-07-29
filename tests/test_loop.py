@@ -398,11 +398,11 @@ def test_the_transcript_prefix_stays_byte_stable_across_calls(
     class Capture:
         """Collect every emitted event for inspection."""
 
-        def handle(self, record: dict[str, object]) -> None:
+        def write(self, record: dict[str, object]) -> None:
             """Remember one event."""
             seen.append(record)
 
-    monkeypatch.setattr(tracing, "recorder", tracing.Recorder([Capture()]))
+    monkeypatch.setattr(tracing, "active_recorder", tracing.Recorder([Capture()]))
 
     agent.run_agent(seed("run-stable"))
 

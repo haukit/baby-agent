@@ -35,36 +35,6 @@ def _session_created_at(session_id: str) -> str | None:
         return None
 
 
-def prefix_stability(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Per model call, whether its context prefix survived from the call before."""
-    calls = [e["data"] for e in events if e["event"] == "llm_call"]
-
-    report: list[dict[str, Any]] = []
-    previous: list[str] = []
-    for index, call in enumerate(calls):
-        shas = call.get("prefix_shas") or []
-        stable = None
-        if previous and shas:
-            # The earlier context must reappear unchanged at the same depth.
-            stable = (
-                len(shas) >= len(previous) and shas[len(previous) - 1] == previous[-1]
-            )
-
-        report.append(
-            {
-                "call": index,
-                "messages": len(shas),
-                "prompt_tokens": call.get("prompt_tokens"),
-                "cached_tokens": call.get("cached_tokens"),
-                "prefix_stable": stable,
-            }
-        )
-
-        previous = shas or previous
-
-    return report
-
-
 class Store:
     """Reads and writes the central data directory for the current project."""
 

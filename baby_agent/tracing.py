@@ -1,4 +1,4 @@
-"""Tracing: an observer that fans trace events out to pluggable sinks."""
+"""Trace recording for the synchronous agent runtime."""
 
 import json
 import threading
@@ -10,7 +10,7 @@ from typing import Any, Protocol
 class Sink(Protocol):
     """A consumer of trace events; each event is a timestamped record."""
 
-    def handle(self, record: dict[str, Any]) -> None: ...
+    def write(self, record: dict[str, Any]) -> None: ...
 
 
 class JsonlSink:
@@ -22,7 +22,7 @@ class JsonlSink:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()  # tool calls may emit from parallel threads
 
-    def handle(self, record: dict[str, Any]) -> None:
+    def write(self, record: dict[str, Any]) -> None:
         """Append one event as a single JSONL line."""
         with self._lock, self.path.open("a") as f:
             f.write(json.dumps(record) + "\n")
@@ -43,21 +43,21 @@ class Recorder:
             **fields,
         }
         for sink in self._sinks:
-            sink.handle(record)
+            sink.write(record)
 
 
-# Installed by the entry points; module-level so any layer can emit without
-# threading it through.
-recorder: Recorder | None = None
+# Entry points install this process-wide recorder so lower layers can emit
+# without carrying it through every interface.
+active_recorder: Recorder | None = None
 
 
 def record_to(path: Path) -> None:
     """Route all trace events to a JSONL file at path."""
-    global recorder
-    recorder = Recorder([JsonlSink(path)])
+    global active_recorder
+    active_recorder = Recorder([JsonlSink(path)])
 
 
 def emit(event: str, **fields: object) -> None:
-    """Emit a trace event to the installed recorder, if tracing is active."""
-    if recorder is not None:
-        recorder.emit(event, **fields)
+    """Emit a trace event to the active recorder, if tracing is enabled."""
+    if active_recorder is not None:
+        active_recorder.emit(event, **fields)

@@ -9,10 +9,10 @@ from baby_agent import tracing
 
 
 def test_jsonl_sink_writes_one_json_line_per_event(tmp_path: Path) -> None:
-    """Each record the sink handles becomes a single JSON line in the trace file."""
+    """Each record written to the sink becomes one JSON line in the trace file."""
     sink = tracing.JsonlSink(tmp_path / "run.trace.jsonl")
-    sink.handle({"ts": "t0", "event": "llm_call", "tokens": 42})
-    sink.handle({"ts": "t1", "event": "run_end", "outcome": "finished"})
+    sink.write({"ts": "t0", "event": "llm_call", "tokens": 42})
+    sink.write({"ts": "t1", "event": "run_end", "outcome": "finished"})
 
     lines = sink.path.read_text().splitlines()
 
@@ -33,18 +33,20 @@ def test_recorder_timestamps_each_event_and_fans_out_to_every_sink() -> None:
     assert "ts" in seen[0]  # the recorder, not the caller, stamps the time
 
 
-def test_emit_is_a_noop_when_no_recorder_is_installed() -> None:
-    """With no recorder installed, emit() does nothing and never raises."""
-    tracing.recorder = None
+def test_emit_is_a_noop_when_no_recorder_is_active() -> None:
+    """With no active recorder, emit() does nothing and never raises."""
+    tracing.active_recorder = None
     tracing.emit("anything", value=1)  # must not raise
 
 
-def test_emit_routes_through_the_installed_recorder(
+def test_emit_routes_through_the_active_recorder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """emit() forwards events to whichever recorder is currently installed."""
+    """emit() forwards events to the currently active recorder."""
     seen: list[dict[str, object]] = []
-    monkeypatch.setattr(tracing, "recorder", tracing.Recorder([_CaptureSink(seen)]))
+    monkeypatch.setattr(
+        tracing, "active_recorder", tracing.Recorder([_CaptureSink(seen)])
+    )
 
     tracing.emit("llm_call", cost_usd=0.01)
 
@@ -58,6 +60,6 @@ class _CaptureSink:
         """Capture into the caller's list so assertions can read it back."""
         self.seen = seen
 
-    def handle(self, record: dict[str, object]) -> None:
+    def write(self, record: dict[str, object]) -> None:
         """Remember one event."""
         self.seen.append(record)
