@@ -6,8 +6,8 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "mcp>=1.28.1",
-    "openai>=2.45.0",
-    "platformdirs>=4.10.1",
+    "openai>=2.51.0",
+    "platformdirs>=4.11.0",
 ]
 
 [project.scripts]
@@ -18,13 +18,13 @@ bench = [
     "harbor>=0.20.0",
 ]
 dashboard = [
-    "pandas>=3.0.3",
-    "streamlit>=1.59.2",
+    "pandas>=3.0.5",
+    "streamlit>=1.60.0",
 ]
 dev = [
     "pyright>=1.1.411",
     "pytest>=9.1.1",
-    "ruff>=0.15.22",
+    "ruff>=0.16.1",
 ]
 
 [build-system]
