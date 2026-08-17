@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 dependencies = [
     "mcp>=1.28.1",
     "openai>=2.45.0",
-    "platformdirs>=4.10.1",
+    "platformdirs>=4.11.3",
 ]
 
 [project.scripts]
@@ -15,16 +15,16 @@ baby-agent = "baby_agent.cli:main"
 
 [dependency-groups]
 bench = [
-    "harbor>=0.20.0",
+    "harbor>=0.21.0",
 ]
 dashboard = [
-    "pandas>=3.0.3",
-    "streamlit>=1.59.2",
+    "pandas>=3.0.5",
+    "streamlit>=1.61.1",
 ]
 dev = [
     "pyright>=1.1.411",
     "pytest>=9.1.1",
-    "ruff>=0.15.22",
+    "ruff>=0.16.3",
 ]
 
 [build-system]
